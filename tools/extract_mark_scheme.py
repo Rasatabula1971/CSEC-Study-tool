@@ -11,6 +11,14 @@ Writes NOTHING to mark_points or any locked DB table — output is CSV only.
 Usage:
     python tools/extract_mark_scheme.py --subject Economics
     python tools/extract_mark_scheme.py --subject Economics --dry-run
+
+Subjects whose mark scheme is embedded as a single continuous section (e.g.
+Economics) configure a top-level "pages": [start, end] key in
+mark_scheme_page_ranges.json. Subjects with more than one embedded
+mark-scheme section (e.g. Principles_of_Business's Paper 02 and Paper 03/2)
+instead configure one or more "paper_*" keys, each its own {"pages": [...]}
+dict, and require --paper to select which one to parse:
+    python tools/extract_mark_scheme.py --subject Principles_of_Business --paper paper_02
 """
 
 import argparse
@@ -38,6 +46,10 @@ try:
 except ImportError:
     _OLLAMA_AVAILABLE = False
 
+# Reuse the existing two-pass keyword-overlap objective matcher rather than
+# re-implementing it -- see fill_objective_ids()'s content-based fallback.
+from ingest import best_objective, load_objectives
+
 try:
     import fitz  # PyMuPDF
     _FITZ_AVAILABLE = True
@@ -46,10 +58,22 @@ except ImportError:
 
 # ── Constants ────────────────────────────────────────────────────────────────
 PAGE_RANGES_FILE = Path(__file__).parent / "mark_scheme_page_ranges.json"
+# mark_group_id / group_max_marks (added for CXC's "any N of M items, X
+# marks total" convention -- see _split_mark_groups()) are DELIBERATELY
+# named differently from mark_points.point_group_id (m020): that existing
+# column is the multi-objective FANOUT dedup key grade.py's
+# fetch_mark_points() already uses (rows sharing one point_group_id are
+# copies of the SAME mark point across several objectives, and only ONE
+# representative is kept for scoring). mark_group_id is a different
+# relation entirely -- it ties together several DIFFERENT mark points
+# (different point_text/mark_point_id) that share one marks CAP. Reusing
+# point_group_id for both would silently corrupt fanout dedup for any
+# future multi-objective grouped row, so this task uses its own column.
 CSV_COLUMNS = [
     "question_num", "question_group", "question_block_id",
     "question_part", "part_occurrence", "so_codes", "point_text",
-    "marks_value", "point_order", "profile", "source_page",
+    "marks_value", "mark_group_id", "group_max_marks", "point_order",
+    "profile", "source_page",
     "raw_excerpt", "mapped_objective_id", "verified",
     "parser_artifact", "excluded_reason", "needs_manual_entry",
 ]
@@ -61,10 +85,75 @@ CSV_COLUMNS = [
 
 # Regex patterns
 _RE_QUESTION   = re.compile(r"^\s*Question\s+(\d+)", re.IGNORECASE | re.MULTILINE)
-_RE_SO         = re.compile(r"S\.O[:\s]+([0-9.,\s]+)", re.IGNORECASE)
+# The capture class includes ':' so a colon-separated code (e.g. 'S.O: 3:5')
+# is captured whole and reaches parse_so_codes() for normalisation, rather
+# than the preamble's own '[:\s]+' run swallowing only the first separator
+# and truncating the capture at the first digit run. See parse_so_codes().
+_RE_SO         = re.compile(r"S\.O[:\s]+([0-9.,:\s]+)", re.IGNORECASE)
+# _RE_PART is a shared, externally-relied-upon pattern -- tools/
+# ingest_econ_specimen_questions.py imports it directly and computes
+# `label_body_start = match.end() - seg_start` from it (see that module's
+# _parse_question_block), meaning it depends on match.end() marking exactly
+# the end of the "(letter)"/"(letter)(roman)" label itself, never anything
+# past it. Left UNCHANGED here for that reason -- the intro-line bridge
+# below is a separate pattern used only for this module's own part
+# splitting (see _RE_PART_WITH_INTRO_BRIDGE).
 _RE_PART       = re.compile(r"^\s*\(([a-z])\)\s*(?:\(([ivxlIVXL]+)\))?", re.MULTILINE)
+# Same as _RE_PART, but the middle `(?:[^\(\n]*\n\s*)?` group additionally
+# bridges a SINGLE short intro/label line (e.g. "Features of a contract:")
+# that can sit between a lettered part and its first roman-numeral
+# sub-part, on top of the pure whitespace gap _RE_PART already handles. It
+# is bounded to one line (`[^\(\n]*` stops at the first '(' or '\n') so it
+# can never swallow past a genuine next lettered part or another
+# roman-numeral marker -- if the intro text itself contains a '(' (e.g. an
+# inline parenthetical), the group simply fails to match and the pattern
+# falls back to _RE_PART's original, narrower whitespace-only behaviour.
+# Confirmed necessary for exactly one location in Principles_of_Business
+# Paper 02 (Question 4, part (b): "(b) \nFeatures of a contract:  \n  \n(i)
+# ...") -- without it, (b)'s match closed with no roman numeral, producing
+# an empty (b) segment, and the following "(i)" line matched as a spurious
+# standalone top-level part (`[a-z]` matches the single letter "i" just as
+# readily as a real part letter). Used ONLY for this module's own
+# part-splitting (parse_mark_scheme) -- never imported elsewhere, so its
+# wider match.end() span (which _RE_PART's external consumer cannot
+# tolerate) is safe here.
+_RE_PART_WITH_INTRO_BRIDGE = re.compile(
+    r"^\s*\(([a-z])\)\s*(?:[^\(\n]*\n\s*)?(?:\(([ivxlIVXL]+)\))?", re.MULTILINE
+)
 _RE_MARK_ALLOC = re.compile(r"(\d+)\s+marks?", re.IGNORECASE)
+# The PARENTHESIZED subset of _RE_MARK_ALLOC matches, e.g. "(4 marks)" --
+# CXC's own closing statement for one distinct answer component's total,
+# as opposed to a non-parenthesized partial-credit breakdown line like
+# "For full distinction 4 marks" / "For partial distinction 1 mark" (which
+# describes HOW an already-counted total is awarded, not additional
+# marks). See _extract_mark_alloc().
+_RE_MARK_ALLOC_PARENTHESIZED = re.compile(r"\((\d+)\s+marks?\)", re.IGNORECASE)
 _RE_BULLET     = re.compile(r"^\s*[•\-\*?]\s+(.+)", re.MULTILINE)
+# A bare roman-numeral sub-part marker on its own line (e.g. "(ii)"), used
+# ONLY by _split_mark_groups()'s orphaned-total redirection (see there) --
+# distinct from _RE_PART_WITH_INTRO_BRIDGE's INLINE roman group, which
+# only fires immediately after a letter ("(a) (i)"). This one detects a
+# LATER, bare roman marker appearing further down within an already
+# letter-bound, multi-roman-numeral-bundled segment (e.g. Q1(a)(i)+(ii)'s
+# "(ii) Reasons why persons may start a business:").
+_RE_ROMAN_SECTION_MARKER = re.compile(r"^\s*\(([ivxlIVXL]+)\)", re.MULTILINE)
+# A standalone question-level "Total N marks" summary line, e.g. "Total 20
+# marks" -- confirmed verbatim (own line, no other content) on
+# Principles_of_Business Paper 02 pages 111/113/115/117/120, one per
+# question, immediately before the next "Question N" header. Anchored to a
+# whole line (^...$, MULTILINE) so it never matches an inline per-part
+# allocation like "(6 marks)" or "3 marks each" that shares a line with
+# other text.
+_RE_TOTAL_MARKS = re.compile(r"^\s*Total\s+\d+\s+marks?\s*$", re.IGNORECASE | re.MULTILINE)
+# A "Question N cont'd" page-continuation header -- confirmed verbatim as
+# "Question N cont’d" (U+2019 curly right single quote, not a straight ')
+# on Principles_of_Business Paper 02, immediately after the question number
+# and a run of whitespace/newlines. Matched against the text right after a
+# _RE_QUESTION match's end to tell a genuine new-question opener apart from
+# a mid-question page-break header. Tolerates a straight apostrophe, the
+# modifier-letter apostrophe (U+02BC), or no apostrophe at all, since PDF
+# text extraction can render this glyph differently across documents.
+_RE_CONTD_SUFFIX = re.compile(r"^\s*cont[’'ʼ]?d\b", re.IGNORECASE)
 _RE_NUMBERED   = re.compile(r"^\s*\d+\.\s+(.+)", re.MULTILINE)
 _RE_FOR_EACH   = re.compile(
     r"[Ff]or\s+(?:a\s+)?(?:correct|each|complete|partial|excellent|clear|stating|listing|identifying).*?(\d+)\s+marks?",
@@ -94,6 +183,68 @@ _ARTIFACT_BRACKET_RE = re.compile(r"^\[\d+\]$")
 _ARTIFACT_ARITHMETIC_ECHO_RE      = re.compile(r"^[\d\s=x+\-*/]+$", re.IGNORECASE)
 _ARTIFACT_EMPTY_PARENTHETICAL_RE = re.compile(r"\(\)\s*$")
 
+# CXC rubric-instruction fragments: short marking-guidance phrases that
+# _extract_bullets()'s inline-numeric-answer pass captures as if they were
+# content because they share the "short line + N marks" shape with genuine
+# short answers (e.g. "Stating service 1 mark" -> after stripping "1 mark",
+# "Stating service" remains and looks like a standalone point). Confirmed
+# verbatim from the live Principles_of_Business Paper 02 CSV: "Stating
+# service", "Identifying benefit", "Elaborating", "Identifying
+# circumstance,", "Identifying measure,", "Identifying ways,", "Explaining
+# any two circumstances,  each", "Describing two measures,  each",
+# "Outlining three ways,  each", "Any two services described  each 2 x".
+#
+# _RE_ARTIFACT_RUBRIC_VERB_FRAGMENT requires the ENTIRE (stripped) text to
+# be one of a short, closed list of CXC marking-vocabulary gerunds,
+# optionally followed by AT MOST one quantifier + one noun word, then
+# optional trailing comma/"each"/punctuation -- never an open-ended
+# `.*`, so a real mark point that happens to start with one of these verbs
+# (e.g. "Explaining that the entrepreneur must take financial risks...")
+# cannot match: its remaining words can't be swallowed by a pattern that
+# only tolerates ONE trailing noun. `[a-z]+` matches a single contiguous
+# run of letters (one word), so longer real content always leaves
+# unconsumed text before the mandatory `$`.
+_ARTIFACT_RUBRIC_VERBS = ("Identifying", "Elaborating", "Stating", "Describing", "Explaining", "Outlining")
+_RE_ARTIFACT_RUBRIC_VERB_FRAGMENT = re.compile(
+    r"^(?:" + "|".join(_ARTIFACT_RUBRIC_VERBS) + r")"
+    r"(?:\s+(?:any\s+|a\s+)?(?:one|two|three|four|five)?\s*[a-z]+)?"
+    r",?\s*(?:each)?[.,]?$",
+    re.IGNORECASE,
+)
+# A separate, narrower shape for the "Any N <noun> described ... each ..."
+# fragment -- doesn't start with a rubric gerund, so it needs its own
+# pattern. Everything after "described" is restricted to digits/spaces/
+# multiplication symbols/dashes only (never letters), so it cannot match a
+# real sentence that happens to start "Any two X described as/because/...".
+_RE_ARTIFACT_ANY_DESCRIBED_FRAGMENT = re.compile(
+    r"^Any\s+(?:one|two|three|four|five)\s+[a-z]+\s+described"
+    r"\s*(?:each)?\s*[\d x×\-]*$",
+    re.IGNORECASE,
+)
+# A third rubric-fragment shape, confirmed on Principles_of_Business Paper
+# 02 Question 4(a): "Full definition"/"Partial definition" -- the standalone
+# CXC full/partial-credit TIER LABEL for a single-answer definition/
+# explanation, stripped of its "N marks" suffix by _extract_bullets()'s
+# inline-numeric-answer pass, same failure mode as the verb-led fragments
+# above. This is the tier-label half of the SAME "full X marks .../ partial
+# Y marks..." vocabulary _RE_TIERED_FULL_CREDIT/_RE_TIERED_PARTIAL_CREDIT
+# already recognize elsewhere for the MULTI-item case -- here covering the
+# single-item "Full <noun>" / "Partial <noun>" shape specifically (CXC
+# rubric lines like "For complete definition of term 2 marks" /
+# "For partial definition 1 mark" already start with "for " and never
+# reach this point at all, since _extract_bullets()'s third pass excludes
+# any line containing "for "). Restricted to the confirmed tier-graded
+# noun vocabulary (not [a-z]+ generally) specifically so this does NOT
+# match real short content that happens to start "Full <noun>" for an
+# unrelated reason (e.g. "Full disclosure" or "Full employment" as a
+# genuine listed answer item) -- those nouns are not in this list.
+_RE_ARTIFACT_TIER_LABEL_FRAGMENT = re.compile(
+    r"^(?:Full|Partial|Complete)\s+"
+    r"(?:definition|distinction|explanation|outline|description|answer)s?"
+    r"[.,]?$",
+    re.IGNORECASE,
+)
+
 _EXCLUDED_BOILERPLATE_PATTERNS = [
     "answer all the questions",
     "silent electronic calculators may be used",
@@ -122,6 +273,16 @@ def classify_artifact_and_exclusion(point_text: str, raw_excerpt: str = "",
         lowercase-leading fragment is a deliberate, legitimate continuation
         (e.g. a bullet whose source line always starts mid-clause) so this
         specific check is skipped for that row; the other checks still apply.
+      - CXC rubric-instruction fragments -- short marking-guidance phrases
+        (e.g. "Stating service", "Identifying benefit", "Elaborating",
+        "Explaining any two circumstances,  each") that
+        _extract_bullets()'s inline-numeric-answer pass captures as if they
+        were content, because a rubric line like "Stating service 1 mark"
+        has the same "short line + N marks" shape as a genuine short
+        answer. See _RE_ARTIFACT_RUBRIC_VERB_FRAGMENT /
+        _RE_ARTIFACT_ANY_DESCRIBED_FRAGMENT for the exact, narrowly-scoped
+        matching rules (require the WHOLE stripped text to fit the
+        fragment shape, never a substring match).
 
     `raw_excerpt` (the surrounding ~200 chars of the segment) is checked against
     known exam-booklet boilerplate -- contamination is a property of the
@@ -158,6 +319,9 @@ def classify_artifact_and_exclusion(point_text: str, raw_excerpt: str = "",
         or bool(_ARTIFACT_ARITHMETIC_ECHO_RE.match(stripped))
         or bool(_ARTIFACT_EMPTY_PARENTHETICAL_RE.search(stripped))
         or (not is_list_continuation and bool(stripped) and stripped[0].islower())
+        or bool(_RE_ARTIFACT_RUBRIC_VERB_FRAGMENT.match(stripped))
+        or bool(_RE_ARTIFACT_ANY_DESCRIBED_FRAGMENT.match(stripped))
+        or bool(_RE_ARTIFACT_TIER_LABEL_FRAGMENT.match(stripped))
     )
     return ("1" if is_artifact else "0"), ""
 
@@ -222,10 +386,23 @@ def map_so_to_objective(db: sqlite3.Connection, subject_id: str, so_codes: list[
 
 # ── S.O. parsing ─────────────────────────────────────────────────────────────
 def parse_so_codes(so_text: str) -> list[str]:
-    """Parse 'S.O: 1.6, 1.8, 2.3' into ['1.6', '1.8', '2.3']."""
+    """Parse 'S.O: 1.6, 1.8, 2.3' into ['1.6', '1.8', '2.3'].
+
+    Also accepts a colon as the section/objective separator (e.g. '3:5') and
+    normalises it to dot notation before returning. Confirmed necessary for
+    Information_Technology's mark scheme, which mixes both forms in the same
+    document -- e.g. '(3:5)', '6:3', '6:4' alongside '4.11', '7.6', '1.9'
+    (verified directly against the source PDF, pages 1-9). Economics and
+    Principles_of_Business only ever use the dot form, so this is additive --
+    it does not change behaviour for either.
+    """
     codes = []
     for token in re.split(r"[,\s]+", so_text.strip()):
         token = token.strip().rstrip(".")
+        if not token:
+            continue
+        if re.match(r"^\d+:\d+$", token):
+            token = token.replace(":", ".")
         if re.match(r"^\d+\.\d+$", token):
             codes.append(token)
     return codes
@@ -233,13 +410,356 @@ def parse_so_codes(so_text: str) -> list[str]:
 
 # ── Mark-point extraction from one part's text ───────────────────────────────
 def _extract_mark_alloc(text: str) -> int:
-    """Sum up all explicit mark allocations in a text block."""
-    total = 0
-    # Look for explicit "N marks" allocations, picking the last/largest stated
+    """Compute the total marks a segment's text is worth.
+
+    A bundled multi-roman-numeral segment (see the previous session's
+    part-merging fix -- e.g. one "(c)(i)" segment spanning both a (i) and a
+    (ii) sub-answer) can contain MULTIPLE distinct, separately-marked
+    answer components, each closed with its own CXC parenthesized total,
+    e.g. "(4 marks)". When more than one such parenthesized total is
+    present, they are SUMMED -- each one is CXC's own closing statement for
+    one distinct answer component, so the segment's real total is their
+    sum, not any single one of them. A plain max() over every "N marks"
+    match in the segment (the previous approach) conflates "the single
+    biggest N-marks statement anywhere in this segment" with "the
+    segment's real total" -- correct when there's exactly one allocation
+    statement, silently wrong whenever there's more than one, since it
+    ignores every OTHER answer component's marks (and, downstream, risks
+    never triggering the bullet-undercount check for that missing content
+    at all if the visible bullets happen to already reach the single
+    biggest number).
+
+    Confirmed via Principles_of_Business Paper 02 Question 4(c)(i): a
+    4-mark continuous-prose passage distinguishing simple vs. specialty
+    contracts (with no bullet markers, so _extract_bullets() cannot find
+    it at all) plus two 1-mark "any correct example" citations plus a
+    2-mark bulleted list of contract-termination methods sum to 8 marks --
+    confirmed against the question's own "Total 20 marks" line
+    (2 + 4 + 8 + 6 = 20). The previous max()-based alloc returned only 4
+    (the single largest "(N marks)" statement), which the 6 bullets found
+    for the *unrelated* termination-methods list already satisfied,
+    masking the fact that the whole 4-mark prose passage was never
+    extracted or flagged at all.
+
+    Non-parenthesized "N marks" mentions (e.g. "For full distinction 4
+    marks", "For partial distinction 1 mark") are CXC's own partial-credit
+    BREAKDOWN of an already-counted parenthesized total, not additional
+    marks -- summing every "N marks" match indiscriminately (not just the
+    parenthesized ones) would double-count these and inflate the total
+    (verified this does NOT happen for any of Principles_of_Business
+    Paper 02's other 17 segments: switching to a sum-of-parenthesized-
+    totals alloc changes the bullet-undercount decision for exactly this
+    one segment, nowhere else).
+
+    Falls back to the original max()-over-all-matches behaviour when no
+    parenthesized "(N marks)" total exists in the text at all, to avoid
+    silently changing behaviour for text that doesn't use this convention
+    (e.g. a future subject's differently-formatted mark scheme).
+    """
+    paren_allocs = [int(m.group(1)) for m in _RE_MARK_ALLOC_PARENTHESIZED.finditer(text)]
+    if paren_allocs:
+        return sum(paren_allocs)
     allocs = [int(m.group(1)) for m in _RE_MARK_ALLOC.finditer(text)]
-    if allocs:
-        total = max(allocs)
-    return total
+    return max(allocs) if allocs else 0
+
+
+def _preceding_nonblank_line_is_bullet(text: str, pos: int) -> bool:
+    """True if the nearest non-blank line before `pos` in `text` starts
+    with a bullet marker (the same marker class _RE_BULLET matches).
+
+    Used only to detect an "orphaned" parenthesized total -- see
+    _split_mark_groups(). A total following a bullet-list item is a strong
+    signal it closes an unrelated, later list rather than the group its
+    raw position would naturally fall into; a total following a plain
+    label/guidance line (bulleted or not) is not orphaned.
+    """
+    for line in reversed(text[:pos].splitlines()):
+        stripped = line.strip()
+        if not stripped:
+            continue
+        return bool(re.match(r"^[•\-\*?]\s*\S", stripped))
+    return False
+
+
+def _split_mark_groups(text: str) -> list[tuple[str, int]]:
+    """Split a segment's text into (group_text, group_cap) pairs, one per
+    distinct parenthesized "(N marks)" total found in document order.
+
+    This is the group-BOUNDARY half of the same detection _extract_mark_alloc()
+    already uses to SUM parenthesized totals -- reused here, not
+    reimplemented, to cut a bundled multi-roman-numeral segment into its
+    constituent answer-components instead of just totalling them. Each
+    group's text spans from the end of the PREVIOUS group's own
+    parenthesized total (or the segment start, for the first group) up to
+    and including THIS group's own parenthesized total, so a group's
+    trailing partial-credit breakdown guidance (e.g. "For full distinction
+    4 marks / For partial distinction 1 mark", which always follows -- never
+    precedes -- its own group's "(N marks)" statement in the confirmed real
+    text) stays attributed to the group it describes, never the next one.
+    Any content after the LAST parenthesized total (e.g. leftover guidance
+    with no further total) is folded into the last group.
+
+    A segment with zero or exactly one parenthesized total returns a SINGLE
+    (whole_text, alloc) group -- exactly reproducing today's one-group-per-
+    part behaviour (alloc computed the same way _extract_mark_alloc() always
+    has), so this changes nothing for the common single-answer case.
+
+    ── Orphaned-total redirection (confirmed real case: Principles_of_Business
+    Paper 02 Question 1(a)(i), source page 109) ──────────────────────────
+    A parenthesized total can appear in the WRONG raw position relative to
+    the content it actually closes -- not a duplicate restatement (see the
+    separate phantom-group handling in _resolve_phantom_groups), but a
+    single, genuinely misplaced token. Confirmed verbatim: (i)'s definition
+    (3 bullets) is followed by non-parenthesized guidance ("For complete
+    definition of term 2 marks / For partial definition 1 mark", no
+    "(N marks)" of its own there), THEN "(ii) Reasons why persons may start
+    a business:" begins a new bulleted list (6 bullets), and ONLY THEN does
+    "(2 marks)" appear -- the definition's own total, PDF-extraction-ordered
+    after the unrelated REASONS bullets instead of right after its own.
+    Naive position-based splitting (the plain logic above) would swallow
+    ALL 9 bullets into group 1 (cap 2), leaving group 2 (cap 4, the real
+    reasons cap from the following "(4 marks)") with zero bullets of its own.
+
+    Distinguishing signal, verified directly against BOTH this case and
+    every other confirmed multi-group segment (Q4(c)(i), Q5(a)(i)): a total
+    is "orphaned" specifically when the nearest preceding non-blank line is
+    itself a BULLET-LIST ITEM (e.g. "• To realize a dream") rather than a
+    plain label/guidance line (e.g. "Any correct example of a specialty
+    contract", "For partial outline, 1 mark") -- every total in Q4(c)(i)
+    and Q5(a)(i) (including Q5(a)(i)'s separately-handled duplicate-
+    restated total) is preceded by a label/guidance line, never a bullet,
+    so this redirection never fires for those segments at all.
+
+    When a total is orphaned AND a bare roman-numeral section marker (e.g.
+    "(ii)") appears between the current accumulating span's start and this
+    total, the span is split there instead: the portion BEFORE the roman
+    marker is closed off as its own group using this total's cap, and
+    accumulation continues from the roman marker onward (to be closed
+    normally by whichever total comes next). With no such marker to redirect
+    to, the total is treated as an ordinary (non-orphaned) one -- this
+    redirection only ever narrows behaviour for the one confirmed shape, it
+    never changes anything when there is nothing to redirect to.
+    """
+    matches = list(_RE_MARK_ALLOC_PARENTHESIZED.finditer(text))
+    if len(matches) <= 1:
+        return [(text, _extract_mark_alloc(text))]
+
+    roman_marker_positions = [m.start() for m in _RE_ROMAN_SECTION_MARKER.finditer(text)]
+
+    groups: list[tuple[str, int]] = []
+    prev_end = 0
+    for m in matches:
+        cap = int(m.group(1))
+        if _preceding_nonblank_line_is_bullet(text, m.start()):
+            redirect_candidates = [p for p in roman_marker_positions if prev_end < p < m.start()]
+            if redirect_candidates:
+                split_pos = redirect_candidates[0]
+                groups.append((text[prev_end:split_pos], cap))
+                prev_end = split_pos
+                continue  # span stays open past split_pos -- next total closes it
+        groups.append((text[prev_end:m.end()], cap))
+        prev_end = m.end()
+    if prev_end < len(text):
+        last_text, last_cap = groups[-1]
+        groups[-1] = (last_text + text[prev_end:], last_cap)
+    return groups
+
+
+# ── Tiered-exclusivity detection (needs_manual_entry, not auto-summed) ──────
+# CXC's "any N of M items, X marks" convention (handled by _split_mark_groups
+# above) assumes each creditable item is worth a FLAT per-item mark value.
+# A small number of parts instead present a genuinely different structure:
+# several listed candidate items, each independently markable at ONE OF
+# SEVERAL mutually-exclusive credit tiers (e.g. "fully explaining 3 marks
+# each ... partially explaining 1-2 marks each"). A simple sum-then-cap
+# model cannot express this -- which tier a given item earned depends on
+# answer QUALITY, not just whether it was mentioned, and the current
+# boolean-per-point grading schema (GRADING_SCHEMA in grade.py) has no
+# mechanism for partial credit on a single mark point at all. Confirmed via
+# a full re-enumeration of Principles_of_Business Paper 02 (see the task
+# history): Q2(c), Q3(d), and Q5(a)(i) all match this shape; the earlier
+# single-part assumption (Q3(d) alone) undercounted by two. Rows in these
+# groups get needs_manual_entry=1 so Stage 2 review corrects them by hand
+# rather than trusting an automatic (and here, wrong) sum.
+_RE_TIERED_FULL_CREDIT = re.compile(
+    r"\b(?:full|comprehensive|complete)\w*\b[^\n]{0,60}?\bmarks?\s*each\b", re.IGNORECASE
+)
+_RE_TIERED_PARTIAL_CREDIT = re.compile(
+    r"\bpartial\w*\b[^\n]{0,60}?\b(?:marks?\s*each|marks?)\b", re.IGNORECASE
+)
+
+
+def _is_tiered_exclusivity_group(group_text: str, bullets: list[str]) -> bool:
+    """True when a group's text presents multiple listed candidate items
+    (2+ real bullets) AND both a "full/comprehensive ... marks each" and a
+    "partial ... marks" statement -- CXC's mutually-exclusive-tier shape a
+    flat sum-then-cap model cannot express (see module note above).
+
+    The bullets>=2 requirement is what separates this from ordinary
+    single-answer full/partial credit ladders (e.g. "Full definition 2
+    marks / Partial definition 1 mark" for a single definition, or "For
+    full distinction 4 marks / For partial distinction 1 mark" for one
+    holistic comparison passage) -- those have exactly one gradeable
+    answer-slot, so a flat cap already behaves correctly; there is no
+    "which of several items earned which tier" ambiguity to get wrong.
+    """
+    return (
+        len(bullets) >= 2
+        and bool(_RE_TIERED_FULL_CREDIT.search(group_text))
+        and bool(_RE_TIERED_PARTIAL_CREDIT.search(group_text))
+    )
+
+
+# ── Phantom-group detection (duplicate "(N marks)" restatement) ─────────────
+# CXC occasionally restates one sub-answer's total TWICE -- once inline
+# ("...2 x 2(4 marks)") and again a few lines later on its own line
+# ("(4 marks)") after the partial-credit guidance line -- confirmed
+# verbatim on Principles_of_Business Paper 02 Question 5(a)(i) (source
+# page 118): "For any two ways fully outlined, 2 marks each 2 x 2(4 marks)
+# / For partial outline, 1 mark / (4 marks)". _split_mark_groups() treats
+# every parenthesized total as an independent boundary, so this produces a
+# THIRD, PHANTOM group between the two real flanking groups: no bullets of
+# its own (they're all in the group before it), so it always needs the LLM
+# fallback, and the LLM -- given only guidance text and no real content to
+# ground itself in -- fabricates generic, ordinal-templated placeholder
+# text ("Complete outline of the first point/factor", "Partial outline of
+# the second point/factor", confirmed verbatim from a real run). Left
+# unhandled, this both invents ungradeable content AND lets the SAME
+# 4-mark answer be capped three times over (4+4+4=12) instead of once.
+#
+# Distinguishing this from a GENUINELY separate group that happens to
+# share an adjacent group's cap value (e.g. Q3(a)(i)'s two real,
+# structural-bullet-derived 3-mark groups -- confirmed by direct re-check
+# of the source text, NOT the same shape) uses three signals:
+#   (a) the group's rows came ENTIRELY from the LLM fallback with ZERO
+#       structural bullets found before the fallback ran (a real group can
+#       also be LLM-derived with zero native bullets -- e.g. Q4(c)(i)'s
+#       "any correct example of a specialty contract" group -- so this
+#       alone is not sufficient);
+#   (b) its cap is IDENTICAL to BOTH the immediately preceding AND
+#       immediately following group's cap in the same part (Q3(a)(i)'s two
+#       groups are adjacent to each other with matching caps too, so this
+#       alone is not sufficient either -- but Q4(c)(i)'s zero-bullet group
+#       is ALREADY excluded by (a)+(b) together, since its two neighbours
+#       have DIFFERENT caps: this pair is the strong signal);
+#   (c) its own content matches the recognized generic/templated
+#       placeholder shape.
+#
+# (c) is confirmed NOT robust on its own across repeated live runs: the
+# non-deterministic LLM produced two differently-worded fabrications for
+# the SAME source text in two separate runs -- "Complete outline of the
+# first point/factor" the first time, "Clear and complete outline of the
+# first point or concept (1 mark for a partial outline)" the second --
+# sharing only the "outline of the <ordinal> <generic noun>" core, which
+# is what this pattern anchors on (a `.search()`, not a full-string
+# `.match()`, specifically so lead-in/trailing wording can vary). Because
+# a THIRD run could still phrase it differently again, (a)+(b)+(c) all
+# matching triggers the full merge+drop treatment (see
+# _resolve_phantom_groups), but (a)+(b) matching WITHOUT (c) still flags
+# the suspect group for manual review rather than silently trusting it as
+# three independently-capped real answers -- (a)+(b) alone never produced
+# a false positive against either confirmed real case (Q3(a)(i), Q4(c)(i))
+# when checked directly, so it is trusted as the flagging (not
+# auto-merging) threshold.
+_RE_GENERIC_PLACEHOLDER_CONTENT = re.compile(
+    r"\boutline\s+of\s+the\s+(?:first|second|third|fourth|fifth)\s+"
+    r"(?:point|factor|way|measure|item|example|concept|aspect|element)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_generic_placeholder_text(text: str) -> bool:
+    return bool(_RE_GENERIC_PLACEHOLDER_CONTENT.search(text.strip()))
+
+
+def _resolve_phantom_groups(
+    group_order: list[str],
+    rows_by_group: dict[str, list[dict]],
+    cap_by_group: dict[str, int | None],
+    llm_zero_bullet_by_group: dict[str, bool],
+) -> list[dict]:
+    """Detect and resolve phantom (duplicate-total-restatement) groups
+    within one part's already-built groups, in document order.
+
+    Two tiers, both requiring signals (a) [zero-bullet, LLM-fallback-
+    derived] and (b) [cap identical to BOTH neighbours] together -- see the
+    module note above for why (a)+(b) alone is already a strong, so-far
+    false-positive-free signal:
+
+      CONFIRMED (a+b+c, content matches the recognized placeholder shape):
+      the flanking groups are merged into one (the earlier group's
+      mark_group_id/cap wins; the later group's rows are relabelled onto
+      it), the phantom group's fabricated rows are dropped entirely, and
+      needs_manual_entry=1 is set on every row in the merged result -- the
+      underlying duplicate-restatement structure is itself a tiered/
+      partial-credit case (2 marks full, 1 mark partial) the existing
+      tiered-exclusivity detector cannot independently re-derive post-merge,
+      since the "partial" guidance text lived in the now-dropped phantom
+      group's own span.
+
+      SUSPECTED (a+b hold, but (c) does not match): the LLM's fabrication
+      wording is confirmed non-deterministic across runs (see module note),
+      so a THIRD unrecognized phrasing is possible -- rather than silently
+      trust an unconfirmed zero-content group as a genuine independent cap,
+      flag it (and its two identically-capped neighbours) needs_manual_entry=1
+      WITHOUT merging or dropping anything, so Stage 2 review is guaranteed
+      to look at it instead of a confident-looking but unverified triple cap.
+
+    Returns the final row list for the part, in original document order
+    minus any dropped phantom rows. When neither tier applies to any group,
+    this is exactly `sum(rows_by_group[g] for g in group_order)` -- e.g.
+    Q3(a)(i)'s two genuinely distinct, structural-bullet-derived groups are
+    untouched, since neither is LLM-zero-bullet-derived at all.
+    """
+    n = len(group_order)
+    drop: set = set()
+    merge_later_into_earlier: dict = {}
+    suspected: set = set()
+
+    for i, gid in enumerate(group_order):
+        if not llm_zero_bullet_by_group.get(gid):
+            continue
+        cap = cap_by_group.get(gid)
+        if cap is None:
+            continue
+        if i == 0 or i + 1 >= n:
+            continue  # no group on one side -- not the confirmed flanked shape
+        prev_gid, next_gid = group_order[i - 1], group_order[i + 1]
+        if cap_by_group.get(prev_gid) != cap or cap_by_group.get(next_gid) != cap:
+            continue  # (a)+(b) both required; neither side matches -> not this shape
+
+        own_rows = rows_by_group[gid]
+        non_artifact_texts = [r["point_text"] for r in own_rows if r.get("parser_artifact") != "1"]
+        if non_artifact_texts and all(_is_generic_placeholder_text(t) for t in non_artifact_texts):
+            # CONFIRMED: (a) + (b) + (c) all hold.
+            drop.add(gid)
+            merge_later_into_earlier[next_gid] = prev_gid
+        else:
+            # SUSPECTED: (a) + (b) hold, (c) inconclusive -- flag, don't merge.
+            suspected.update({gid, prev_gid, next_gid})
+
+    if not drop and not suspected:
+        out: list[dict] = []
+        for gid in group_order:
+            out.extend(rows_by_group[gid])
+        return out
+
+    merged_targets = set(merge_later_into_earlier.values())
+    out = []
+    for gid in group_order:
+        if gid in drop:
+            continue
+        target = merge_later_into_earlier.get(gid, gid)
+        if target != gid:
+            for r in rows_by_group[gid]:
+                r["mark_group_id"] = target
+                r["group_max_marks"] = cap_by_group[target]
+                r["needs_manual_entry"] = "1"
+        elif gid in merged_targets or gid in suspected:
+            for r in rows_by_group[gid]:
+                r["needs_manual_entry"] = "1"
+        out.extend(rows_by_group[gid])
+    return out
 
 
 def _extract_bullets(text: str) -> list[str]:
@@ -390,7 +910,22 @@ def parse_mark_scheme(
         return page_num
 
     # ── Split into per-question blocks ──────────────────────────────────────
-    q_splits = list(_RE_QUESTION.finditer(full_text))
+    # _RE_QUESTION also matches "Question N cont'd" page-continuation
+    # headers -- these are NOT new question openers, just a repeated
+    # running header at a page break within the SAME question. Filtering
+    # them out here means the content following a "cont'd" header (which
+    # would otherwise start a spurious extra block/group with zero
+    # question_group real content and, if it lands mid-part, zero _RE_PART
+    # matches -- silently mislabeling real content under the default "(a)"
+    # fallback label) is instead treated as ordinary inert text inside the
+    # current genuine question's block, exactly like any other non-matching
+    # text. Confirmed on Principles_of_Business Paper 02: 13 raw matches
+    # for only 5 real questions, 8 of them "cont'd" headers.
+    q_splits_raw = list(_RE_QUESTION.finditer(full_text))
+    q_splits = [
+        m for m in q_splits_raw
+        if not _RE_CONTD_SUFFIX.match(full_text[m.end(): m.end() + 20])
+    ]
     if not q_splits:
         return rows
 
@@ -431,11 +966,37 @@ def parse_mark_scheme(
         # Detect profile column header (KC/IA/APP) — best-effort
         profile = _detect_profile(q_text)
 
-        # Split into parts via (a), (b), (c) etc.
-        part_splits = list(_RE_PART.finditer(q_text))
+        # Split into parts via (a), (b), (c) etc. Uses the intro-line-bridging
+        # variant (see _RE_PART_WITH_INTRO_BRIDGE) -- this module only needs
+        # match.start() and the captured groups for segment boundaries, so
+        # the wider match span is safe here (unlike _RE_PART's external
+        # consumer in ingest_econ_specimen_questions.py).
+        part_splits = list(_RE_PART_WITH_INTRO_BRIDGE.finditer(q_text))
+
+        # A question-level "Total N marks" summary line (e.g. "Total 20
+        # marks") can appear after the last lettered part's own content and
+        # before the next "Question N" header (or end of the page range).
+        # Whichever segment ends up LAST -- the final lettered part, or the
+        # single fallback "(a)" segment used when no part labels are found
+        # at all -- is the only one whose span runs to len(q_text) rather
+        # than the next part's own start, so it is the only one that can
+        # absorb this trailing line. "Total N marks" is never itself
+        # parenthesized, so _extract_mark_alloc()'s parenthesized-sum path
+        # ignores it when the segment already has a real "(N marks)" total
+        # -- but a segment with NO parenthesized total at all falls back to
+        # max() over every "N marks" match, which an un-truncated last
+        # segment would still pick "Total N marks" up into (confirmed on
+        # Principles_of_Business Paper 02 before this fix: Q1(d), Q2(c),
+        # Q4(d), Q5(c) all showed alloc=20 instead of their real 6-mark
+        # allocations). Earlier per-part "(N marks)" /
+        # "(N x N) = (N marks)" lines are untouched here -- they already sit
+        # inside every segment's own span, well before this trailing line.
+        total_match = _RE_TOTAL_MARKS.search(q_text)
 
         # Also capture everything before first labelled part as part "(intro)"
         intro_end = part_splits[0].start() if part_splits else len(q_text)
+        if not part_splits and total_match and total_match.start() < intro_end:
+            intro_end = total_match.start()
         intro_text = q_text[:intro_end].strip()
 
         # If intro text has bullets and mark allocations, treat as unlabelled part
@@ -446,7 +1007,10 @@ def parse_mark_scheme(
                 roman  = pm.group(2) or ""
                 label  = f"({letter})" if not roman else f"({letter})({roman.lower()})"
                 seg_start = pm.start()
-                seg_end   = part_splits[idx + 1].start() if idx + 1 < len(part_splits) else len(q_text)
+                is_last_part = idx + 1 >= len(part_splits)
+                seg_end = part_splits[idx + 1].start() if not is_last_part else len(q_text)
+                if is_last_part and total_match and total_match.start() >= seg_start:
+                    seg_end = total_match.start()
                 segments.append((label, q_text[seg_start:seg_end], q_start_char + seg_start))
         else:
             segments.append(("(a)", intro_text, q_start_char))
@@ -464,13 +1028,6 @@ def parse_mark_scheme(
 
             source_page = _char_to_page(seg_char_abs)
             raw_excerpt = seg_text[:200].replace("\n", " ").strip()
-
-            alloc = _extract_mark_alloc(seg_text)
-            bullets = _extract_bullets(seg_text)
-
-            extracted_marks = sum(1 for _ in bullets)  # each bullet = 1 mark unless we know better
-
-            point_order = 1
 
             def _row(**extra) -> dict:
                 parser_artifact, excluded_reason = classify_artifact_and_exclusion(
@@ -494,79 +1051,715 @@ def parse_mark_scheme(
                     **extra,
                 }
 
-            if bullets:
-                for pt in bullets:
-                    rows.append(_row(point_text=pt, marks_value=1, point_order=point_order))
-                    point_order += 1
-            elif alloc > 0:
-                # Structural parse found a mark allocation but no extractable bullets.
-                # Progress line always printed so long-running real runs look alive.
-                print(f"  Processing Q{q_num}g{q_group}{part_label} ({alloc} marks)...")
+            # point_order counts POSITION WITHIN THE WHOLE PART (never reset
+            # per group below) -- Stage 3's mark_point_id formula
+            # (qb{block_id}{part}v{occ}-mp{point_order}) has no group_index
+            # component, so two different groups both starting at
+            # point_order=1 would collide. A single running counter across
+            # every group in this part guarantees uniqueness exactly as it
+            # already did across a whole (single-group) part before groups
+            # existed.
+            point_order = 1
 
-                if dry_run:
-                    print(f"  [dry-run: skipping LLM fallback for Q{q_num}g{q_group}{part_label}]")
-                    rows.append(_row(
-                        point_text=f"[REVIEW NEEDED: parsed only 0 of {alloc} marks]",
-                        marks_value=alloc, point_order=1,
-                    ))
-                    continue
+            # Rows are accumulated PER GROUP (not appended straight to `rows`)
+            # so that, once every group in this part is built, a single
+            # _resolve_phantom_groups() pass can detect and merge a
+            # duplicate-"(N marks)"-restatement phantom group (see that
+            # function's docstring) before anything is committed to the
+            # part's final output. group_order preserves document order.
+            part_group_order: list[str] = []
+            part_group_rows: dict[str, list[dict]] = {}
+            part_group_cap: dict[str, int | None] = {}
+            part_group_llm_zero_bullet: dict[str, bool] = {}
 
-                # Live run: one attempt + max 1 retry on malformed JSON, then REVIEW NEEDED.
-                llm_points: list[dict] = []
-                for _attempt in range(2):  # attempt 0 = first try, attempt 1 = one retry
-                    try:
-                        llm_points = llm_extract_mark_points(seg_text, alloc)
-                        break  # succeeded — stop retrying
-                    except Exception as exc:
-                        if _attempt == 0:
-                            print(f"  [LLM fallback attempt 1 failed for Q{q_num}g{q_group}{part_label}: {exc}; retrying once]")
-                        else:
-                            print(f"  [LLM fallback attempt 2 failed for Q{q_num}g{q_group}{part_label}: {exc}; falling back to REVIEW NEEDED]")
+            # A bundled segment can contain MULTIPLE distinct, separately-
+            # capped answer components (see _split_mark_groups) -- e.g.
+            # Q4(c)(i)'s 4/1/1/2-mark groups. The common case (one part, one
+            # allocation statement) yields exactly one group spanning the
+            # whole segment, so this loop reduces to today's single-pass
+            # behaviour whenever there is nothing to split.
+            for group_index, (group_text, group_cap) in enumerate(_split_mark_groups(seg_text), start=1):
+                mark_group_id = f"{q_block_id}{part_label}-g{group_index}"
+                bullets = _extract_bullets(group_text)
 
-                if llm_points:
-                    for lp in llm_points:
-                        rows.append(_row(
-                            point_text=lp["point_text"],
-                            marks_value=lp.get("marks_value", 1),
-                            point_order=point_order,
+                # The fallback-trigger decision below must count only
+                # bullets that SURVIVE artifact classification, not the raw
+                # bullet count -- confirmed real cases: Q4(a) ("Full
+                # definition 2 marks" / "Partial definition 1 mark" are
+                # rubric guidance, not the real prose definition, but
+                # _extract_bullets()'s standalone-mark-value-line heuristic
+                # matched them as 2 "bullets", meeting a cap of 2 and wrongly
+                # suppressing the LLM fallback that would have extracted the
+                # real sentence) and Q4(c)(i)'s g2 ("Any correct example of
+                # a simple contract (1 mark)" is the rubric instruction
+                # itself, correctly parser_artifact=1, but being the ONLY
+                # "bullet" found it satisfied a cap of 1 and suppressed the
+                # fallback that sibling group g3 correctly went through).
+                # `bullets` itself is left untouched -- artifact rows are
+                # still written to the CSV downstream (flagged
+                # parser_artifact=1 by _row()), only the DECISION changes.
+                real_bullet_count = sum(
+                    1 for pt in bullets
+                    if classify_artifact_and_exclusion(pt, raw_excerpt) == ("0", "")
+                )
+
+                # A cap of 0 means no "(N marks)" statement was found for
+                # this specific group -- never hard-cap real content at
+                # zero; fall back to "cap = whatever this group actually
+                # produces" (self-consistently uncapped). Every row still
+                # gets a real mark_group_id either way (task requirement:
+                # every row belongs to exactly one group).
+                group_max_marks = group_cap if group_cap > 0 else None
+
+                needs_manual_entry = "1" if _is_tiered_exclusivity_group(group_text, bullets) else "0"
+
+                part_group_order.append(mark_group_id)
+                group_rows: list[dict] = []
+                part_group_rows[mark_group_id] = group_rows
+                part_group_cap[mark_group_id] = group_max_marks
+                part_group_llm_zero_bullet[mark_group_id] = False
+
+                def _grouped_row(*, manual_override: str | None = None, **extra) -> dict:
+                    return _row(
+                        mark_group_id=mark_group_id,
+                        group_max_marks=group_max_marks,
+                        needs_manual_entry=manual_override if manual_override is not None else needs_manual_entry,
+                        **extra,
+                    )
+
+                # The naive "one bullet = one mark" count is only trustworthy
+                # when the count of REAL (non-artifact, non-excluded) bullets
+                # meets or exceeds this group's stated allocation. The LLM
+                # fallback is needed whenever real_bullet_count falls short,
+                # which covers:
+                #   - no bullets found at all,
+                #   - bullets WERE found but their naive 1-mark-each count
+                #     still undercounts the cap (e.g. CXC prose bullets
+                #     carrying inline "(1)(1)(1)" tags worth 3 marks each) --
+                #     confirmed on Principles_of_Business Paper 02 Q1(d), and
+                #   - the ONLY bullets found are rubric-instruction artifacts
+                #     that happen to satisfy the raw count but carry zero
+                #     real content (confirmed Q4(a), Q4(c)(i)-g2).
+                # In all three situations the naive bullet rows must be
+                # discarded, not emitted alongside the fallback's rows --
+                # emitting both would double-count the same marks.
+                needs_fallback = group_cap > 0 and real_bullet_count < group_cap
+
+                if not needs_fallback:
+                    # Common, correctly-handled case: bullets (if any) already
+                    # meet/exceed the cap, or there's no stated allocation to
+                    # check against. Use the naive one-bullet-per-mark rows.
+                    extracted_marks = sum(1 for _ in bullets)
+                    for pt in bullets:
+                        group_rows.append(_grouped_row(point_text=pt, marks_value=1, point_order=point_order))
+                        point_order += 1
+                else:
+                    # Zero REAL native bullets (not raw bullets -- a group
+                    # can have only artifact "bullets", per this fix) is one
+                    # of the three phantom-group signals (see
+                    # _resolve_phantom_groups) -- a real group can also be
+                    # zero-bullet-derived (e.g. Q4(c)(i)'s "specialty
+                    # contract example" group), so this alone never decides
+                    # anything; it's just tracked for that later check.
+                    part_group_llm_zero_bullet[mark_group_id] = real_bullet_count == 0
+
+                    # Progress line always printed so long-running real runs look alive.
+                    print(f"  Processing Q{q_num}g{q_group}{part_label}g{group_index} ({group_cap} marks)...")
+
+                    if dry_run:
+                        print(f"  [dry-run: skipping LLM fallback for Q{q_num}g{q_group}{part_label}g{group_index}]")
+                        group_rows.append(_grouped_row(
+                            point_text=f"[REVIEW NEEDED: parsed only 0 of {group_cap} marks]",
+                            marks_value=group_cap, point_order=point_order,
                         ))
                         point_order += 1
-                    extracted_marks = sum(lp.get("marks_value", 1) for lp in llm_points)
-                else:
-                    # Neither structural nor LLM succeeded — flag for review.
-                    rows.append(_row(
-                        point_text=f"[REVIEW NEEDED: parsed only 0 of {alloc} marks]",
-                        marks_value=alloc, point_order=1,
-                    ))
-                    continue
+                        continue
 
-            # If bullets were found but don't sum to the stated allocation, flag the gap.
-            # No retry loop here — structural parse is deterministic; one pass is enough.
-            if alloc > 0 and extracted_marks < alloc:
-                rows.append(_row(
-                    point_text=f"[REVIEW NEEDED: parsed only {extracted_marks} of {alloc} marks]",
-                    marks_value=alloc - extracted_marks,
-                    point_order=point_order,
-                ))
+                    # Live run: one attempt + max 1 retry on malformed JSON, then REVIEW NEEDED.
+                    llm_points: list[dict] = []
+                    for _attempt in range(2):  # attempt 0 = first try, attempt 1 = one retry
+                        try:
+                            llm_points = llm_extract_mark_points(group_text, group_cap)
+                            break  # succeeded — stop retrying
+                        except Exception as exc:
+                            if _attempt == 0:
+                                print(f"  [LLM fallback attempt 1 failed for Q{q_num}g{q_group}{part_label}g{group_index}: {exc}; retrying once]")
+                            else:
+                                print(f"  [LLM fallback attempt 2 failed for Q{q_num}g{q_group}{part_label}g{group_index}: {exc}; falling back to REVIEW NEEDED]")
+
+                    if llm_points:
+                        for lp in llm_points:
+                            # Unconditional safety net (replaces reliance on
+                            # pattern-matching fabricated text, which is
+                            # confirmed non-deterministic across runs -- see
+                            # _is_generic_placeholder_text's docstring): ANY
+                            # row produced via the LLM fallback is flagged
+                            # for manual review, whether or not it matches a
+                            # known fabrication template. This is
+                            # independent of (and does not replace) the
+                            # phantom-group merge/drop logic above, which
+                            # still handles the confirmed duplicate-cap-
+                            # restatement case on its own.
+                            group_rows.append(_grouped_row(
+                                point_text=lp["point_text"],
+                                marks_value=lp.get("marks_value", 1),
+                                point_order=point_order,
+                                manual_override="1",
+                            ))
+                            point_order += 1
+                        extracted_marks = sum(lp.get("marks_value", 1) for lp in llm_points)
+                    else:
+                        # Neither structural nor LLM succeeded — flag for review.
+                        # The naive bullet rows (if any) are intentionally NOT
+                        # appended here either, for the same double-counting reason.
+                        group_rows.append(_grouped_row(
+                            point_text=f"[REVIEW NEEDED: parsed only 0 of {group_cap} marks]",
+                            marks_value=group_cap, point_order=point_order,
+                        ))
+                        point_order += 1
+                        continue
+
+                # If the rows appended above still don't sum to this group's
+                # stated allocation, flag the gap. Reached by the naive-
+                # bullets branch (rare in practice, since needs_fallback
+                # already screens out the undercount case) and by the
+                # LLM-success branch (the LLM's own output may still
+                # under-deliver against the cap). No retry loop here — one
+                # pass is enough.
+                if group_cap > 0 and extracted_marks < group_cap:
+                    group_rows.append(_grouped_row(
+                        point_text=f"[REVIEW NEEDED: parsed only {extracted_marks} of {group_cap} marks]",
+                        marks_value=group_cap - extracted_marks,
+                        point_order=point_order,
+                    ))
+                    point_order += 1
+
+            rows.extend(_resolve_phantom_groups(
+                part_group_order, part_group_rows, part_group_cap, part_group_llm_zero_bullet,
+            ))
+
+    return rows
+
+
+# ── Tabular-layout parser (Information_Technology and future table-format
+#    subjects; selected via "layout": "tabular" on a subject/paper's config
+#    entry -- see resolve_paper_pages) ────────────────────────────────────────
+# Economics and Principles_of_Business's mark schemes are PROSE: "Question N"
+# -> "S.O: x.y" -> "(a) ... (b) ...", which parse_mark_scheme() above is built
+# for. Information_Technology's mark scheme is a 4-column TABLE (SO | Question
+# | Key | Mark) with bare numbered rows ("1.", "2.") instead of the literal
+# word "Question", and S.O. codes sitting in their own table cells with no
+# "S.O:" label text anywhere near them -- confirmed empirically: both
+# _RE_QUESTION and _RE_SO produce ZERO matches against the real IT PDF text.
+# The table format also needs its own mark-value handling: each row's total
+# is given directly by the table's own "Mark" column (a bare integer), so --
+# unlike the prose format -- there is no need to derive a cap from embedded
+# "(N marks)" annotations or to split one segment into multiple mark_group_id
+# groups; each tabular segment is exactly one group by construction.
+_RE_TAB_QUESTION_LINE = re.compile(r"^(\d+)\.\s*$")
+# "N. cont'd" (verbatim confirmed, curly apostrophe) is a page-continuation
+# repeat of the running question header, not a new question -- mirrors
+# _RE_CONTD_SUFFIX's role for the prose parser, but here it must be filtered
+# out entirely (not just excluded from re-triggering a block) because it
+# doesn't match _RE_TAB_QUESTION_LINE's strict end-of-line anchor in the
+# first place and would otherwise fall through and contaminate whichever
+# segment happens to be open at the page break.
+_RE_TAB_CONTD = re.compile(r"^\d+\.\s*cont[’'ʼ]?d\b", re.IGNORECASE)
+# An S.O. code and its part letter can appear combined on one line (e.g.
+# "(3:5) (b)") or on separate lines (e.g. "(3:5)" then "(a)") -- both are
+# confirmed verbatim on the real PDF. The code itself is inconsistently
+# parenthesized ("(3:5)" vs bare "6:3") and inconsistently uses ':' or '.' as
+# the section/objective separator within the SAME document (see
+# parse_so_codes' docstring) -- both separators are normalised to dot
+# notation here directly, at the point of capture, rather than deferring to
+# parse_so_codes (the tabular segments never go through S.O.-header text at
+# all, so that function is never reached for these rows).
+_RE_TAB_SO_AND_PART = re.compile(r"^\(?(\d+)[:.](\d+)\)?\s*\(([a-z])\)\s*$", re.IGNORECASE)
+_RE_TAB_SO_ONLY = re.compile(r"^\(?(\d+)[:.](\d+)\)?\s*$")
+_RE_TAB_PART_LABEL = re.compile(r"^\(([a-z])\)\s*$", re.IGNORECASE)
+# A roman-numeral sub-part label can be alone on its line ("(i)", content
+# follows on subsequent lines) or have content appended on the SAME line
+# ("(i) Merge [1] and center [1]") -- both confirmed verbatim. Matched only
+# when a part letter is already open (see _tab_tokenize's part_open guard),
+# because a bare single-character token like "(i)" or "(v)" is syntactically
+# identical to a hypothetical lettered part "(i)"/"(v)" -- CXC's own
+# convention nests roman numerals under an already-opened lettered part, so
+# requiring part_open disambiguates without needing a fixed roman-numeral
+# vocabulary check beyond the character class itself.
+_RE_TAB_ROMAN_LABEL = re.compile(r"^\(([ivxlIVXL]+)\)\s*(.*)$")
+# The table's own "Mark" column value: a bare integer alone on its line.
+# Never collides with an S.O. code, which always contains ':' or '.'.
+_RE_TAB_MARK_VALUE = re.compile(r"^(\d+)\s*$")
+_RE_TAB_TOTAL = re.compile(r"^total\s*$", re.IGNORECASE)
+
+# Confirmed verbatim (case-insensitive, after strip) repeating page-header/
+# footer furniture on Information_Technology's Paper 02 specimen key-and-
+# mark-scheme pages 1-9 -- must be stripped before tokenising or it
+# contaminates whichever segment happens to be open at a page break (the
+# table's column headers "SO"/"Question"/"Key"/"Mark" repeat on every page,
+# and a bare "SO"/"Mark" line would otherwise be indistinguishable from real
+# content). A future tabular subject's mark scheme will very likely use
+# different running-header text -- do not assume this exact set is universal
+# without checking that subject's own PDF first.
+_TAB_BOILERPLATE_EXACT = {
+    "information technology", "key and mark scheme", "specimen paper",
+    "so", "question", "key", "mark", "section i",
+    "caribbean secondary education certificate®", "examination",
+}
+_RE_TAB_BOILERPLATE_PAGE_NUM = re.compile(r"^-\s*\d+\s*-$")
+_RE_TAB_BOILERPLATE_DOC_CODE = re.compile(r"^0\d{6,}/")
+_RE_TAB_BOILERPLATE_PAPER_TITLE = re.compile(r"^paper\s*0?2\b", re.IGNORECASE)
+
+
+def _is_tab_boilerplate(line: str) -> bool:
+    s = line.strip()
+    if not s:
+        return True
+    low = s.lower()
+    return (
+        low in _TAB_BOILERPLATE_EXACT
+        or bool(_RE_TAB_BOILERPLATE_PAGE_NUM.match(s))
+        or bool(_RE_TAB_BOILERPLATE_DOC_CODE.match(s))
+        or bool(_RE_TAB_BOILERPLATE_PAPER_TITLE.match(s))
+    )
+
+
+def _tab_tokenize(pdf_path: str, start_page: int, end_page: int) -> list[dict]:
+    """Turn the tabular mark scheme's lines (across the page range) into a
+    flat list of classified tokens: {"kind": ..., "val": ..., "page": ...}.
+
+    kind is one of: question_open, total_marker, so_and_part, so_code,
+    part_label, roman_label, mark_value, content. Boilerplate and "N. cont'd"
+    continuation-header lines are dropped entirely (never emitted as tokens),
+    exactly like the prose parser drops "Question N cont'd" -- but here via
+    filtering at tokenize time rather than a post-hoc block-opener exclusion,
+    because a "cont'd" line doesn't match any other token pattern and would
+    otherwise be captured as spurious "content".
+    """
+    doc = fitz.open(pdf_path)
+    tokens: list[dict] = []
+    part_open = False
+    for i in range(start_page - 1, min(end_page, len(doc))):
+        page_num = i + 1
+        for raw_line in doc[i].get_text().split("\n"):
+            s = raw_line.strip()
+            if _is_tab_boilerplate(raw_line) or _RE_TAB_CONTD.match(s):
+                continue
+            m = _RE_TAB_QUESTION_LINE.match(s)
+            if m:
+                tokens.append({"kind": "question_open", "val": m.group(1), "page": page_num})
+                part_open = False
+                continue
+            if _RE_TAB_TOTAL.match(s):
+                tokens.append({"kind": "total_marker", "val": None, "page": page_num})
+                part_open = False
+                continue
+            m = _RE_TAB_SO_AND_PART.match(s)
+            if m:
+                tokens.append({
+                    "kind": "so_and_part",
+                    "val": (f"{m.group(1)}.{m.group(2)}", m.group(3).lower()),
+                    "page": page_num,
+                })
+                part_open = True
+                continue
+            m = _RE_TAB_SO_ONLY.match(s)
+            if m:
+                tokens.append({"kind": "so_code", "val": f"{m.group(1)}.{m.group(2)}", "page": page_num})
+                continue
+            m = _RE_TAB_MARK_VALUE.match(s)
+            if m:
+                tokens.append({"kind": "mark_value", "val": int(m.group(1)), "page": page_num})
+                continue
+            m = _RE_TAB_ROMAN_LABEL.match(s)
+            if m and part_open and re.match(r"^[ivxlIVXL]+$", m.group(1)):
+                tokens.append({
+                    "kind": "roman_label",
+                    "val": (m.group(1).lower(), m.group(2).strip()),
+                    "page": page_num,
+                })
+                continue
+            m = _RE_TAB_PART_LABEL.match(s)
+            if m:
+                tokens.append({"kind": "part_label", "val": m.group(1).lower(), "page": page_num})
+                part_open = True
+                continue
+            tokens.append({"kind": "content", "val": s, "page": page_num})
+    return tokens
+
+
+def _tab_resolve_so_attachment(tokens: list[dict]) -> list[dict]:
+    """Mutate tokens in-place, adding "boundary" (so_code tokens only) and
+    "attached_so" (part_label/roman_label/so_and_part tokens only).
+
+    An S.O. code that immediately precedes a label (nothing but the label
+    itself as the very next token) is that label's own so -- "boundary=True".
+    An S.O. code NOT immediately followed by a label is "embedded": it
+    belongs to content already inside an open segment (see
+    Information_Technology Q3(b)(i) -- Cell E8 has no S.O. of its own, Cell
+    E9's "5.4" appears mid-content between them) and is picked up by
+    _tab_build_segments while that segment is open, never by this function.
+
+    A bare part letter that turns out to be a pure group header for its own
+    roman-numeral children (e.g. Q3(a) opening (a)(i)/(a)(ii), itself never
+    scored) passes its attached_so DOWN to its first roman child -- but ONLY
+    when nothing (no content, no mark value) came between the part letter and
+    that first roman label, i.e. the part letter never accumulated any
+    content of its own. This is deliberately narrow: it must not leak a stale
+    S.O. across a genuinely new, later part letter that has no S.O. of its
+    own (confirmed real case: IT Q3(b) opens (b)(i) with no preceding S.O. at
+    all -- inheriting Q3(a)(ii)'s "7.2" here would be wrong).
+    """
+    n = len(tokens)
+    for i, t in enumerate(tokens):
+        if t["kind"] != "so_code":
+            continue
+        nxt = tokens[i + 1] if i + 1 < n else None
+        t["boundary"] = bool(nxt and nxt["kind"] in ("part_label", "roman_label", "so_and_part"))
+
+    last_part_so = None
+    last_part_had_content = True
+    for i, t in enumerate(tokens):
+        k = t["kind"]
+        if k in ("question_open", "total_marker"):
+            last_part_so = None
+            last_part_had_content = True
+        elif k == "so_and_part":
+            t["attached_so"] = t["val"][0]
+            last_part_so = None
+            last_part_had_content = True
+        elif k == "part_label":
+            prev = tokens[i - 1] if i > 0 else None
+            attached = prev["val"] if (prev and prev["kind"] == "so_code" and prev["boundary"]) else None
+            t["attached_so"] = attached
+            last_part_so = attached
+            last_part_had_content = False
+        elif k == "roman_label":
+            prev = tokens[i - 1] if i > 0 else None
+            attached = prev["val"] if (prev and prev["kind"] == "so_code" and prev["boundary"]) else None
+            if attached is None and not last_part_had_content:
+                attached = last_part_so
+            t["attached_so"] = attached
+            last_part_had_content = True
+        elif k in ("content", "mark_value"):
+            last_part_had_content = True
+    return tokens
+
+
+def _tab_build_segments(tokens: list[dict]) -> tuple[list[dict], list[str]]:
+    """Group SO-resolved tokens into scored segments -- one per genuinely
+    marked table row (a bare part letter with no roman children, or one
+    roman-numeral sub-part).
+
+    A segment's mark value is NOT necessarily the first bare integer seen
+    since it opened: a roman/part label followed IMMEDIATELY by its Mark-
+    column value (no content yet -- confirmed real case: IT Q3(a)(i) opens
+    "(i)" then "6" appears before any of the algorithm content that follows)
+    must still accumulate that following content, not treat the early
+    integer as an empty-content close. So a bare integer only ever sets a
+    *candidate* mark value; the segment only actually closes -- and commits
+    that candidate -- when the NEXT real boundary token (a new label, S.O.,
+    total, or question) is reached. A segment that opens and closes with no
+    candidate mark ever set (a pure group-header part letter, e.g. Q3(a)
+    itself before its (i)/(ii) children) is discarded, not emitted as a
+    marks=None phantom row.
+
+    A second bare-integer line seen after a candidate is already set is
+    virtually always a word-wrapped content line that happens to be a lone
+    digit (confirmed real case: "...becomes data in row" / "5", where "5" is
+    part of the sentence, not a second mark value) -- it is folded back into
+    the segment's text rather than silently dropped, and logged as a warning
+    for visibility.
+    """
+    tokens = _tab_resolve_so_attachment(tokens)
+    segments: list[dict] = []
+    warnings: list[str] = []
+
+    cur_q = None
+    cur_part = None
+    cur_roman = None
+    segment_open = False
+    seg_so_codes: list[str] = []
+    candidate_mark = None
+    content: list[str] = []
+    seg_page = None
+
+    def close():
+        nonlocal segment_open, seg_so_codes, candidate_mark, content, seg_page
+        if segment_open and candidate_mark is not None:
+            text = " ".join(t for t in content if t).strip()
+            distinct_so = list(dict.fromkeys(x for x in seg_so_codes if x))
+            segments.append({
+                "question_num": cur_q, "part": cur_part, "roman": cur_roman,
+                "so_codes": distinct_so, "mark_value": candidate_mark,
+                "text": text, "source_page": seg_page,
+                "mid_so_shift": len(distinct_so) > 1,
+            })
+        segment_open, content, candidate_mark, seg_so_codes, seg_page = False, [], None, [], None
+
+    for t in tokens:
+        k, val, pg = t["kind"], t["val"], t["page"]
+        if k == "question_open":
+            close()
+            cur_q = val
+        elif k == "total_marker":
+            close()
+        elif k == "so_and_part":
+            close()
+            so, part = val
+            cur_part, cur_roman = part, None
+            segment_open = True
+            seg_so_codes = [t["attached_so"]]
+            seg_page = pg
+        elif k == "so_code":
+            if not t["boundary"] and segment_open:
+                seg_so_codes.append(val)
+        elif k == "part_label":
+            close()
+            cur_part, cur_roman = val, None
+            segment_open = True
+            seg_so_codes = [t["attached_so"]]
+            seg_page = pg
+        elif k == "roman_label":
+            close()
+            roman, trailing = val
+            cur_roman = roman
+            segment_open = True
+            seg_so_codes = [t["attached_so"]]
+            seg_page = pg
+            if trailing:
+                content.append(trailing)
+        elif k == "mark_value":
+            if not segment_open:
+                continue
+            if candidate_mark is None:
+                candidate_mark = val
+            else:
+                label = f"Q{cur_q}({cur_part})" + (f"({cur_roman})" if cur_roman else "")
+                warnings.append(
+                    f"{label} page {pg}: second bare mark-value line {val} seen after "
+                    f"{candidate_mark} was already captured -- treated as wrapped "
+                    "content text, not a new mark value."
+                )
+                content.append(str(val))
+        elif k == "content":
+            if not segment_open:
+                continue
+            if seg_page is None:
+                seg_page = pg
+            content.append(val)
+
+    close()
+    return segments, warnings
+
+
+def _tab_extract_points_for_segment(
+    segment_text: str, cap: int, *, dry_run: bool, log_label: str,
+) -> list[tuple[str, int, bool]]:
+    """Given one tabular segment's Key-column text and its authoritative
+    Mark-column total, return [(point_text, marks_value, is_llm_derived), ...].
+
+    Reuses the same bullet-extraction / LLM-fallback building blocks the
+    prose parser's per-group loop uses (_extract_bullets,
+    classify_artifact_and_exclusion, llm_extract_mark_points) -- this part of
+    the problem ("given text and a mark cap, extract points") is genuinely
+    format-agnostic. What tabular segments do NOT need is the prose parser's
+    _split_mark_groups()/phantom-group machinery: that exists specifically to
+    infer a cap from embedded "(N marks)" annotations and detect when one
+    prose block bundles multiple differently-capped answers. A tabular
+    segment's cap is already given directly and authoritatively by the
+    table's own Mark column, so it is always exactly one group by
+    construction -- there is nothing to split.
+    """
+    raw_excerpt = segment_text[:200].strip()
+    bullets = _extract_bullets(segment_text)
+    real_bullet_count = sum(
+        1 for pt in bullets
+        if classify_artifact_and_exclusion(pt, raw_excerpt) == ("0", "")
+    )
+    needs_fallback = cap > 0 and real_bullet_count < cap
+
+    if not needs_fallback:
+        points = [(pt, 1, False) for pt in bullets]
+        extracted = len(bullets)
+    else:
+        print(f"  Processing {log_label} ({cap} marks)...")
+        if dry_run:
+            print(f"  [dry-run: skipping LLM fallback for {log_label}]")
+            return [(f"[REVIEW NEEDED: parsed only 0 of {cap} marks]", cap, False)]
+
+        llm_points: list[dict] = []
+        for attempt in range(2):  # attempt 0 = first try, attempt 1 = one retry
+            try:
+                llm_points = llm_extract_mark_points(segment_text, cap)
+                break
+            except Exception as exc:
+                if attempt == 0:
+                    print(f"  [LLM fallback attempt 1 failed for {log_label}: {exc}; retrying once]")
+                else:
+                    print(f"  [LLM fallback attempt 2 failed for {log_label}: {exc}; falling back to REVIEW NEEDED]")
+
+        if not llm_points:
+            return [(f"[REVIEW NEEDED: parsed only 0 of {cap} marks]", cap, False)]
+        points = [(lp["point_text"], lp.get("marks_value", 1), True) for lp in llm_points]
+        extracted = sum(lp.get("marks_value", 1) for lp in llm_points)
+
+    if cap > 0 and extracted < cap:
+        points.append((f"[REVIEW NEEDED: parsed only {extracted} of {cap} marks]", cap - extracted, False))
+    return points
+
+
+def parse_mark_scheme_tabular(
+    pdf_path: str, start_page: int, end_page: int, *, dry_run: bool = False,
+) -> list[dict]:
+    """Parse a tabular-layout (SO | Question | Key | Mark) mark scheme --
+    Information_Technology's format, confirmed incompatible with
+    parse_mark_scheme()'s prose-oriented structural parser (see the module
+    note above _RE_TAB_QUESTION_LINE). Same return contract as
+    parse_mark_scheme(): a list of row dicts matching CSV_COLUMNS except
+    mapped_objective_id and verified, filled in later by the shared
+    fill_objective_ids()/write_csv() pipeline -- print_summary() and
+    _print_page_gap_report() are also shared unchanged, since every field
+    they read is present in these rows too.
+    """
+    if not _FITZ_AVAILABLE:
+        sys.exit("ERROR: PyMuPDF not installed. Run: pip install pymupdf")
+
+    tokens = _tab_tokenize(pdf_path, start_page, end_page)
+    segments, warnings = _tab_build_segments(tokens)
+    for w in warnings:
+        print(f"  [warning] {w}")
+
+    rows: list[dict] = []
+    question_group_counter: dict[str, int] = {}
+    block_id_by_q: dict[str, int] = {}
+    block_id_counter = 0
+    part_occurrence_counter: dict[tuple, int] = {}
+
+    for seg in segments:
+        q_num = seg["question_num"]
+        if q_num not in block_id_by_q:
+            question_group_counter[q_num] = question_group_counter.get(q_num, 0) + 1
+            block_id_counter += 1
+            block_id_by_q[q_num] = block_id_counter
+        q_block_id = block_id_by_q[q_num]
+        q_group = question_group_counter[q_num]
+
+        part_label = f"({seg['part']})" + (f"({seg['roman']})" if seg["roman"] else "")
+        occ_key = (q_block_id, part_label)
+        part_occurrence_counter[occ_key] = part_occurrence_counter.get(occ_key, 0) + 1
+        part_occ = part_occurrence_counter[occ_key]
+
+        so_codes_str = ",".join(seg["so_codes"])
+        cap = seg["mark_value"] or 0
+        raw_excerpt = seg["text"][:200].strip()
+        log_label = f"Q{q_num}g{q_group}{part_label}"
+
+        points = _tab_extract_points_for_segment(seg["text"], cap, dry_run=dry_run, log_label=log_label)
+
+        mark_group_id = f"{q_block_id}{part_label}-g1"
+        group_max_marks = cap if cap > 0 else None
+
+        for point_order, (point_text, marks_value, is_llm) in enumerate(points, start=1):
+            parser_artifact, excluded_reason = classify_artifact_and_exclusion(point_text, raw_excerpt)
+            # Every LLM-derived row is flagged for manual review (same
+            # unconditional safety net the prose parser uses -- see
+            # parse_mark_scheme's needs_fallback branch); a segment that saw
+            # more than one distinct S.O. code while open is ALSO flagged,
+            # since which code applies to which part of its content is
+            # genuinely ambiguous and must not be silently guessed.
+            needs_manual = "1" if (is_llm or seg["mid_so_shift"]) else "0"
+            rows.append({
+                "question_num": str(q_num),
+                "question_group": q_group,
+                "question_block_id": q_block_id,
+                "question_part": part_label,
+                "part_occurrence": part_occ,
+                "so_codes": so_codes_str,
+                "point_text": point_text,
+                "marks_value": marks_value,
+                "mark_group_id": mark_group_id,
+                "group_max_marks": group_max_marks,
+                "point_order": point_order,
+                "profile": "",
+                "source_page": seg["source_page"],
+                "raw_excerpt": raw_excerpt,
+                "mapped_objective_id": "",
+                "verified": 0,
+                "parser_artifact": parser_artifact,
+                "excluded_reason": excluded_reason,
+                "needs_manual_entry": needs_manual,
+            })
 
     return rows
 
 
 # ── Resolve objective_ids ────────────────────────────────────────────────────
 def fill_objective_ids(rows: list[dict], db: sqlite3.Connection, subject_id: str) -> None:
-    """Mutate rows in-place to populate mapped_objective_id."""
+    """Mutate rows in-place to populate mapped_objective_id.
+
+    Primary path: S.O.-code-based mapping via map_so_to_objective(), for
+    subjects whose mark scheme embeds real S.O. codes (e.g. Economics).
+
+    Content-based fallback: for rows with NO so_codes (e.g. every
+    Principles_of_Business row -- POB's embedded mark scheme carries no S.O.
+    codes at all), fall back to the two-pass keyword-overlap matcher
+    (backend/ingest.py's best_objective(), reused directly rather than
+    reimplemented) against the objectives already locked for this subject.
+    Economics rows all carry so_codes and so never reach this branch --
+    behavior there is unchanged.
+
+    Only rows that could ever reach mark_points are matched: parser_artifact
+    == '1' or a non-empty excluded_reason means the row is permanently
+    excluded regardless of mapping (see check_unmapped_eligible_rows() in
+    lock_mark_scheme.py), so mapping it would be wasted work. needs_manual_
+    entry rows ARE matched -- manual-entry only means the extracted text
+    needed a human look, not that the row is excluded from mark_points.
+
+    Match text: raw_excerpt (up to 200 chars of the source segment
+    surrounding this part, e.g. "(b) Potential stakeholders: ...") is used
+    in preference to point_text. Individual point_text values in POB's mark
+    scheme are frequently single answer-bullet words ("Managers",
+    "Directing", "Contractors") with too little vocabulary to clear
+    MIN_KEYWORD_OVERLAP against any objective's content_stmt, whereas
+    raw_excerpt carries the actual question-part prompt text shared by every
+    bullet in that part -- confirmed directly against the live POB CSV
+    before choosing this (see Q1(b): point_text values are bare stakeholder
+    names, raw_excerpt is "(b) Potential stakeholders: ... Any four
+    stakeho[lders]"). Falls back to point_text only if raw_excerpt is empty.
+    No confidence/method column is added (lean-build discipline) -- a row
+    with no candidate clearing the matcher's threshold is left with an empty
+    mapped_objective_id, which correctly continues to block locking via the
+    Rule 1 gate in lock_mark_scheme.py rather than writing a low-confidence
+    guess.
+    """
     cache: dict[str, str] = {}
+    objectives: list[dict] | None = None  # lazily loaded only if needed
     for row in rows:
         codes_str = row.get("so_codes", "")
-        if not codes_str:
+        if codes_str:
+            if codes_str in cache:
+                row["mapped_objective_id"] = cache[codes_str]
+            else:
+                codes = [c.strip() for c in codes_str.split(",") if c.strip()]
+                mapped = map_so_to_objective(db, subject_id, codes)
+                cache[codes_str] = mapped
+                row["mapped_objective_id"] = mapped
             continue
-        if codes_str in cache:
-            row["mapped_objective_id"] = cache[codes_str]
-            continue
-        codes = [c.strip() for c in codes_str.split(",") if c.strip()]
-        mapped = map_so_to_objective(db, subject_id, codes)
-        cache[codes_str] = mapped
-        row["mapped_objective_id"] = mapped
+
+        # No S.O. codes -- content-based fallback.
+        if row.get("parser_artifact", "") == "1" or row.get("excluded_reason", ""):
+            continue  # can never reach mark_points regardless of mapping
+
+        if objectives is None:
+            objectives = load_objectives(db, subject_id)
+        if not objectives:
+            continue  # nothing to match against
+
+        text = row.get("raw_excerpt") or row.get("point_text", "")
+        obj_id, _score = best_objective(text, objectives)
+        if obj_id:
+            row["mapped_objective_id"] = obj_id
 
 
 # ── CSV writer ───────────────────────────────────────────────────────────────
@@ -695,12 +1888,65 @@ def print_summary(rows: list[dict], *, page_gap_report: bool = False) -> None:
         _print_page_gap_report(rows)
 
 
+# ── Page-range config resolution (multi-paper subjects) ─────────────────────
+def resolve_paper_pages(entry: dict, subject: str, paper: str | None) -> tuple[list, str | None]:
+    """Resolve the [start, end] page list to parse from a subject's config entry.
+
+    Two config shapes are supported (see tools/mark_scheme_page_ranges.json):
+
+      - Economics-style (single embedded mark-scheme section): a top-level
+        "pages": [start, end] key. --paper is not required and is ignored if
+        passed.
+      - Multi-paper (more than one embedded mark-scheme section, e.g.
+        Principles_of_Business's Paper 02 + Paper 03/2): no top-level "pages"
+        key, but one or more "paper_*" keys, each a dict with its own "pages"
+        list (e.g. "paper_02": {"pages": [108, 120], "format": "..."})).
+        --paper is REQUIRED and must exactly match one of these keys.
+
+    Returns (pages, paper_key). paper_key is None for the Economics-style
+    shape (so the output CSV filename stays unchanged) or the matched paper
+    key for the multi-paper shape (used to disambiguate the output CSV
+    filename: {subject}_{paper_key}_mark_scheme_review.csv).
+
+    Exits (sys.exit) with a clear error listing the available paper keys if
+    the entry needs --paper and it is missing or doesn't match one of them.
+    The "format" field inside each paper entry (e.g. "question_lettered_parts")
+    is metadata for a future parsing task -- it is not consulted here.
+    """
+    if "pages" in entry:
+        return entry["pages"], None
+
+    paper_keys = sorted(
+        k for k, v in entry.items()
+        if k.startswith("paper_") and isinstance(v, dict) and "pages" in v
+    )
+    if not paper_keys:
+        # Neither shape present (e.g. a bare {"pdf": ..., "source": "..."}
+        # entry still awaiting locate_mark_scheme_pages.py) -- fall through to
+        # the existing null-page guard in main() rather than inventing a new
+        # error path here.
+        return [None, None], None
+
+    if paper not in paper_keys:
+        sys.exit(
+            f"ERROR: subject '{subject}' has multiple mark-scheme papers "
+            f"({', '.join(paper_keys)}) -- pass --paper to select one, e.g. "
+            f"--paper {paper_keys[0]}."
+        )
+    return entry[paper]["pages"], paper
+
+
 # ── CLI ──────────────────────────────────────────────────────────────────────
 def main() -> None:
     ap = argparse.ArgumentParser(
         description="Parse CXC syllabus-embedded mark scheme → reviewable CSV."
     )
     ap.add_argument("--subject", required=True, help="Subject ID (e.g. Economics)")
+    ap.add_argument("--paper", default=None,
+                    help="Paper key to select when the subject config has multiple "
+                         "embedded mark-scheme sections (e.g. paper_02). Required "
+                         "for such subjects; ignored (with no effect) for "
+                         "single-paper, Economics-style configs.")
     ap.add_argument("--dry-run", action="store_true",
                     help="Parse and print summary but do not write CSV")
     ap.add_argument("--remap-only", action="store_true",
@@ -721,8 +1967,16 @@ def main() -> None:
                  f"Available: {list(config)}")
 
     entry = config[args.subject]
-    pages = entry.get("pages", [None, None])
     pdf   = entry.get("pdf")
+    pages, paper_key = resolve_paper_pages(entry, args.subject, args.paper)
+    # "layout": "tabular" selects parse_mark_scheme_tabular() over the default
+    # prose parser -- read from the matched paper's own sub-dict when this is
+    # a multi-paper subject, else from the top-level entry. Unlike "format"
+    # (documented as never consulted -- purely human-facing metadata),
+    # "layout" IS consulted here; the two keys are deliberately distinct so
+    # existing "format" values are never silently reinterpreted as a parser
+    # selector.
+    layout = (entry.get(paper_key, {}).get("layout") if paper_key else entry.get("layout"))
 
     if pages[0] is None or pages[1] is None:
         sys.exit(
@@ -738,7 +1992,9 @@ def main() -> None:
         reports_root = os.getenv("REPORTS_ROOT")
         if not reports_root:
             sys.exit("ERROR: REPORTS_ROOT not set in .env")
-        csv_path = Path(reports_root) / f"{args.subject}_mark_scheme_review.csv"
+        csv_name = (f"{args.subject}_{paper_key}_mark_scheme_review.csv" if paper_key
+                    else f"{args.subject}_mark_scheme_review.csv")
+        csv_path = Path(reports_root) / csv_name
         if not csv_path.exists():
             sys.exit(f"ERROR: CSV not found: {csv_path}\nRun without --remap-only first.")
 
@@ -772,10 +2028,17 @@ def main() -> None:
 
     start_page, end_page = int(pages[0]), int(pages[1])
     print(f"Parsing: {args.subject}")
+    if paper_key:
+        print(f"Paper  : {paper_key}")
+    if layout:
+        print(f"Layout : {layout}")
     print(f"PDF    : {pdf}")
     print(f"Pages  : {start_page}–{end_page}")
 
-    rows = parse_mark_scheme(pdf, start_page, end_page, dry_run=args.dry_run)
+    if layout == "tabular":
+        rows = parse_mark_scheme_tabular(pdf, start_page, end_page, dry_run=args.dry_run)
+    else:
+        rows = parse_mark_scheme(pdf, start_page, end_page, dry_run=args.dry_run)
 
     # Objective-id mapping
     try:
@@ -795,7 +2058,9 @@ def main() -> None:
     if not reports_root:
         sys.exit("ERROR: REPORTS_ROOT not set in .env")
 
-    output_path = Path(reports_root) / f"{args.subject}_mark_scheme_review.csv"
+    csv_name = (f"{args.subject}_{paper_key}_mark_scheme_review.csv" if paper_key
+                else f"{args.subject}_mark_scheme_review.csv")
+    output_path = Path(reports_root) / csv_name
     write_csv(rows, output_path)
     print(f"\nCSV written: {output_path}")
 

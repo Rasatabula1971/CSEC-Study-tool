@@ -4,8 +4,11 @@
     "pages": [90, 128]
   },
   "Principles_of_Business": {
-    "pdf": null,
-    "pages": [null, null]
+    "pdf": "E:\\CSEC_AI_STUDY_PARTNER\\03_KNOWLEDGE_BASE\\Principles_of_Business\\00_SYLLABUS\\CSEC-Principles-of-Business-Syllabus-.pdf",
+    "paper_02": {"pages": [108, 120], "format": "question_lettered_parts"},
+    "paper_032": {"pages": [130, 137], "format": "flat_numbered_items"},
+    "excluded_marker_hits": [5, 54, 60, 62, 63, 71, 76, 86],
+    "source": "syllabus_embedded"
   },
   "Mathematics": {
     "pdf": null,
@@ -24,7 +27,9 @@
     "pages": [null, null]
   },
   "Information_Technology": {
-    "pdf": null,
-    "pages": [null, null]
+    "pdf": "D:\\GPT Folder CSEC\\Organized_CSEC_2027\\Information Technology\\Mark Schemes\\Official CXC Information Technology Mark Schemes and Keys from Syllabus Bundle.pdf",
+    "paper_02": {"pages": [1, 9], "layout": "tabular"},
+    "paper_032": {"pages": [10, 16]},
+    "source": "syllabus_embedded"
   }
 }
