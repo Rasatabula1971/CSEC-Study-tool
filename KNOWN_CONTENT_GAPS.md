@@ -120,3 +120,32 @@ Final classification counts: 168 locked (`verified=1`, no other flags),
 6 `parser_artifact=1` (pre-existing, unrelated to this pass), 8
 `excluded_reason` set (4 market structures, documented above + 4 rubric-
 instruction-fragment, this pass), 0 `needs_manual_entry=1`.
+
+---
+
+## Excluded Paper Sections
+
+### Information_Technology — Paper 032 (Practical) excluded
+
+Pages 10–16 of the IT mark scheme PDF contain the Paper 032 specimen mark
+scheme. This paper requires students to complete computer-based tasks
+(typing, database construction, logo placement, pseudocode writing) graded
+by task-completion rubrics rather than knowledge point matching. The
+system's grading contract (boolean per mark point, text answer vs stored
+mark_point row) cannot evaluate file submissions or visual task completion.
+
+Paper 032 is permanently excluded from the mark scheme pipeline.
+
+The algorithm/pseudocode questions on pages 14–16 overlap with IT-7.x
+objectives already covered by Paper 02's 89 locked mark points (confirmed:
+`IT-7.2` and `IT-7.6` are both among the 17 objectives with locked Paper 02
+mark points) — no coverage gap results from this exclusion. Paper 032's
+other sections (Q1 word processing, Q2 spreadsheet, Q3 database, Q4
+web/hyperlinks) also correspond to objectives already represented in Paper
+02's locked set (`IT-5.4`/`IT-5.6` spreadsheet, `IT-6.3`/`IT-6.4` database,
+`IT-4.11` hyperlinks) — the topical ground is covered even though Paper
+032's practical, file-based assessment mode itself cannot be replicated by
+this system.
+
+`mark_scheme_page_ranges.json` retains the page range entry for reference
+only.
