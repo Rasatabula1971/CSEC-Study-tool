@@ -707,6 +707,24 @@ def apply_runtime_migrations(db: sqlite3.Connection) -> None:
                    "mark_points.point_group_id",
                    "ALTER TABLE mark_points ADD COLUMN point_group_id TEXT")
 
+    # m021: mark_group_id / group_max_marks on mark_points -- CXC's "any N of
+    # M items, X marks total" convention (e.g. "any 4 of 6 reasons, 4 marks"),
+    # confirmed pervasive on Principles_of_Business Paper 02 (21 of 22 parts).
+    # DELIBERATELY a separate column from point_group_id (m020, directly
+    # above) -- that column is the multi-objective FANOUT dedup key
+    # grade.py's fetch_mark_points() already relies on; mark_group_id groups
+    # several DIFFERENT mark points that share one marks cap, a different
+    # relation entirely. Both columns are NULLABLE and default NULL on every
+    # pre-existing row (including all 552 locked Economics mark_points) --
+    # grade.py's compute_score() treats a NULL mark_group_id as its own
+    # unique group of one, reproducing the current flat-sum behaviour
+    # exactly. New Principles_of_Business rows always get a real, non-null
+    # value from tools/extract_mark_scheme.py's parse_mark_scheme().
+    _run_migration(db, "m021_mark_points_grouping",
+                   "mark_points.mark_group_id + mark_points.group_max_marks",
+                   "ALTER TABLE mark_points ADD COLUMN mark_group_id TEXT;"
+                   "ALTER TABLE mark_points ADD COLUMN group_max_marks INTEGER")
+
     # m019: objective_videos table — pre-qualified YouTube links keyed to objectives,
     # loaded by backend/load_video_links.py (PHASE: build). Runtime path reads only.
     _run_migration(

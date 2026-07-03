@@ -1173,6 +1173,53 @@ lock_econ_specimen_stems.py, replacing the fabricated page=NULL stems from
 ingest_econ_specimen_stems.py. Joined to 537 locked mark_points. Question
 6(d) has no answer key in the source PDF and is intentionally not stemmed.
 
+**MS-4 follow-up (2026-07-03) — second Economics specimen wired + full Q&A
+audit:** a second, distinct embedded specimen paper in the same syllabus PDF
+(the 2005 specimen, question_block_id 8-15, pages 107-111 for stems / 117-126
+for its mark scheme — see MARK_SCHEME_BUILD_PLAN.md's Economics section) was
+extracted and locked via `tools/ingest_econ_2005_specimen_questions.py` +
+`tools/lock_econ_2005_specimen_stems.py`: 25 more question_ids now live,
+bringing Economics to **49 gradeable quiz-picker questions**. One question_id
+(`ECON-qb15(i)`) was found to be genuinely contaminated (content from the
+unrelated Paper 03/2 booklet, not real 2005-specimen content) and its
+mark_points rows were removed rather than ever wired to a stem.
+
+A full manual audit of all 49 questions (every stem cross-checked against the
+literal source PDF, every mark_points row cross-checked against its stem)
+found and fixed two defect classes pre-dating this session's work: (1) six
+stems (`ECON-qb1(b)(i)`, `ECON-qb1(c)(i)`, `ECON-qb2(a)(i)`, `ECON-qb2(d)(i)`,
+`ECON-qb3(a)(i)`, `ECON-qb5(a)(i)`) were missing a second roman sub-part their
+mark_points already graded — fixed by appending the missing real question
+text; (2) zero of Economics' mark_points had `mark_group_id`/`group_max_marks`
+set (the grouping mechanism built for Principles_of_Business's "any N of M"
+pattern, see the POB Paper 02 note's "Award-capping" cross-reference below,
+was never applied to Economics), so ~15
+question_ids' list-style or tiered-definition answers had no scoring cap —
+fixed by grouping 111 rows across 15 question_ids with hand-checked caps,
+verified zero overshoot afterward using the same dedup order grading
+actually uses. Full detail in MARK_SCHEME_BUILD_PLAN.md's Economics section.
+
+Still open for Economics: question_block_id 7 (21 question_ids, Section B
+essay block whose source pages mix unrelated Paper 03/2 boilerplate with the
+2005 specimen's question-only pages — genuinely ambiguous, needs its own
+investigation) and the 8 `needs_manual_entry` bundled rows.
+
+**POB Paper 02 note:** Extraction complete (182 rows, Questions 1-5). Stage 2
+review complete — 182/182 `verified=1`, zero classification orphans (68
+ready-for-lock / 10 artifact / 0 excluded / 108 manual-entry, 4 of which also
+carry artifact=1). Objective mapping: POB's mark scheme has no S.O. codes at
+all, so mapping used a new content-based fallback in `fill_objective_ids()`
+(reuses `backend/ingest.py`'s `best_objective()`/`load_objectives()` two-pass
+keyword matcher, matched against `raw_excerpt`) plus manual review — 168 of
+172 eligible rows mapped; the remaining 4 (Question 3(a)(i), market
+structures) are a genuine content gap logged in `KNOWN_CONTENT_GAPS.md`, not
+an unresolved mapping defect. Lock (Stage 3) NOT yet run — a dry-run has not
+been re-verified since mapping coverage reached 168/172. Paper 032 (pages
+130-137) not yet started. See `MARK_SCHEME_BUILD_PLAN.md`'s "Principles_of_
+Business" per-subject section and its new "Confirmed extraction failure
+modes (found during POB Paper 02)" / "Award-capping (mark_group_id /
+group_max_marks)" sections for the full build detail.
+
 ---
 
 ## Bootstrap Layer Tracker (SSD Packaging)

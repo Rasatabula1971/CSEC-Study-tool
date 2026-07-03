@@ -242,6 +242,31 @@ This key must be derived deterministically from position alone — never a hash 
 
 The earlier `_first_obj()` approach (keeping only the first-listed objective, silently dropping the rest) is **wrong** — it starves every objective except the first in a multi-objective group of all grading evidence. Verified zero collisions and correct fanout against the real 552-row locked Economics dataset after the fix.
 
+#### Multi-paper subject handling (`--paper` CLI flag) — standard pipeline behavior, not POB-specific
+
+Some subjects' syllabus PDFs embed more than one distinct paper's mark scheme
+(e.g. Principles_of_Business embeds both Paper 02 and Paper 03/2 as separate
+sections). `tools/mark_scheme_page_ranges.json` supports two config shapes per
+subject: a single top-level `"pages": [start, end]` key for a subject with one
+embedded mark-scheme section (Economics' shape), or one or more `"paper_*"`
+sub-keys (e.g. `"paper_02"`, `"paper_032"`), each its own `{"pages": [...]}`
+dict, for a subject with multiple embedded sections.
+
+Both `tools/extract_mark_scheme.py` and `tools/lock_mark_scheme.py` accept a
+`--paper` CLI argument and resolve it via a shared `resolve_paper_pages(entry,
+subject, paper)` function (defined once in `extract_mark_scheme.py`, imported
+directly by `lock_mark_scheme.py` rather than reimplemented): if the config
+entry has a top-level `"pages"` key, `--paper` is ignored and has no effect
+(Economics' single-paper case, unchanged); if the entry instead has `"paper_*"`
+sub-keys, `--paper` is REQUIRED and must exactly match one of them, and both
+scripts derive the output/input CSV filename as
+`{subject}_{paper_key}_mark_scheme_review.csv` (vs. the unsuffixed
+`{subject}_mark_scheme_review.csv` for single-paper subjects). This is now a
+standard, permanent part of the pipeline for any subject whose syllabus PDF
+embeds multiple distinct papers — not a one-off added only for POB. The next
+subject that turns out to embed more than one paper should use this same
+`--paper` convention rather than inventing a new one.
+
 #### --dry-run behaviour requirement
 
 `extract_mark_scheme.py` must accept a `--dry-run` flag that makes **zero live API calls** — including the LLM-fallback path. Under `--dry-run`, any section that would invoke the LLM fallback must instead print `[dry-run: skipping LLM fallback for Q{n}{part}]` and fall straight to a REVIEW NEEDED placeholder row. The first implementation called Gemini live under `--dry-run`; this was a bug.
@@ -328,6 +353,152 @@ Create `tools/export_mark_scheme_review.py`:
 
 ---
 
+## Confirmed extraction failure modes (found during POB Paper 02)
+
+Principles_of_Business's Paper 02 mark scheme (pages 108–120, no embedded S.O.
+codes) surfaced several structural parsing failure modes that Economics' single
+continuous specimen did not exercise. Each was fixed in `tools/
+extract_mark_scheme.py` during that build; documenting them here so the next
+subject's extraction work watches for these rather than rediscovering them from
+scratch.
+
+### Bullet-undercount from bundled inline mark tags
+
+A naive one-mark-per-bullet count undercounts whenever CXC bundles multiple
+marks onto a single bullet via inline `(1)(1)(1)`-style tags rather than one
+mark per line. The parser must sum the inline tag values per bullet, not assume
+each bullet line is worth exactly one mark, or it will under-report a part's
+allocation and wrongly trigger (or fail to trigger) the LLM fallback based on a
+miscounted total.
+
+### "Total N marks" bleeding into the last part's allocation
+
+A question-level `Total N marks` summary line, when it appears at the very end
+of a question block with no further part boundary after it, can be absorbed
+into the last part's own segment and misread as that part's per-part
+allocation — because the last part's span runs to the end of the block with no
+next-part boundary to stop it, unlike every earlier part in the same block.
+Fixed by explicitly excluding a trailing `Total N marks` line from a segment's
+own allocation parsing, distinct from any earlier per-part `(N marks)` line
+that legitimately sits inside a part's own text span.
+
+### "Question N cont'd" headers false-splitting a single question
+
+A page-continuation header like "Question 4 cont'd" matches the same
+`Question \d+` pattern used to detect genuine new question openers, so without
+filtering it increments `question_block_id` and starts a synthetic new block
+for content that is really a continuation of the same question. These headers
+must be filtered out before block-splitting runs, not treated as ordinary
+question boundaries.
+
+### Letter-to-roman part labels separated by a real intro line
+
+The regex bridging a lettered part label `(c)` to its roman-numeral sub-part
+`(i)` across a pure-whitespace gap does not fire when a short line of real
+text (e.g. an intro phrase naming what follows) sits between them instead of
+whitespace. The bridge pattern had to be widened to tolerate one bounded
+non-blank intro line between the letter and the roman numeral, without
+becoming permissive enough to swallow genuine unrelated content.
+
+### LLM-fallback fabrication when a group is wrongly emptied of real bullets
+
+Found via two distinct root causes in this session — a genuine upstream
+content-loss bug that discarded real bullets before the fallback ever ran, and
+a separate duplicate-"(N marks)"-restatement bug that created a phantom empty
+group with no real bullets to begin with. In both cases the LLM fallback ran
+against an artificially-empty group and fabricated plausible-sounding
+placeholder content to fill it, because nothing upstream flagged the emptiness
+as suspicious. The fix in both cases was a merge/flag-not-silently-trust
+mechanism: detect the wrongly-emptied-group shape structurally and either
+recover the real content or flag the row for manual review, rather than
+treating LLM fallback output as trustworthy by default whenever it returns a
+well-formed answer. The general lesson: an LLM fallback should never be the
+sole signal that a group had no real content — the upstream shape that caused
+the fallback to trigger must itself be verified as a genuine empty-content
+case, not assumed.
+
+### Rubric-instruction fragments extracted as if they were content
+
+Fragments like "Identifying X," "Elaborating," or "Stating service" are
+rubric/marking-scheme instruction language describing HOW a point earns
+credit, not the gradeable content itself, but the structural parser has no way
+to distinguish them from genuine short answer bullets by shape alone. A
+narrowly-scoped classifier addition flags these as `parser_artifact=1`. The
+important caveat: the exact same vocabulary appears as a genuine partial-
+credit tier label WITH an attached mark value in legitimate content — e.g.
+"Stating service (1 mark)" is real gradeable content, not rubric noise — so
+the classifier must key off the absence of a following mark allocation (or
+other structural signal), never off the words alone, or it will misclassify
+real partial-credit tiers as artifacts.
+
+### Fallback-trigger decision must use post-classification bullet count
+
+Whether the LLM fallback should run for a group was originally decided from
+the RAW bullet count found in that group's text. This is wrong when some of
+those "bullets" are rubric-instruction fragments (see above) that get
+reclassified as `parser_artifact` after counting — a group whose only real
+signal is instruction-fragment noise can look, by raw count, like it already
+has "enough" bullets to satisfy the group's mark allocation, silently
+suppressing the LLM fallback that would have found real prose content
+elsewhere in the segment. The fallback-trigger decision must count bullets
+AFTER artifact classification, not before, so instruction-fragment-only
+groups still correctly trigger the fallback instead of being mistaken for
+already-covered.
+
+---
+
+## Award-capping (mark_group_id / group_max_marks)
+
+CXC's mark schemes pervasively use an "any N of M items, X marks total"
+convention — list M acceptable items/examples/reasons, award marks for each
+one given up to a stated cap, e.g. "any 3 of the following, 1 mark each, max 3
+marks" even when 5 items are listed. Confirmed in ~21 of the 22 parts across
+POB Paper 02 — this is the norm for this subject's mark scheme, not an edge
+case to special-case around.
+
+**Schema addition:** `mark_points.mark_group_id` (TEXT) and
+`mark_points.group_max_marks` (INTEGER), added via migration `m021`. Every
+mark point that belongs to a capped group carries the same `mark_group_id` and
+the same `group_max_marks`; `compute_score()` in `grade.py` sums awarded marks
+within a group and caps the group's contribution at `group_max_marks` rather
+than awarding every matched point uncapped.
+
+**This is a DISTINCT concept from `mark_points.point_group_id`** (added in
+migration `m020`, documented above under "point_group_id — fanout
+deduplication key"). `point_group_id` ties together several COPIES of the
+SAME mark point across multiple objectives (multi-objective fanout dedup —
+`fetch_mark_points` keeps one representative per group for scoring).
+`mark_group_id` ties together several DIFFERENT mark points (different
+`point_text`, different `mark_point_id`) that share one marks CAP. These two
+groupings answer different questions ("which rows are copies of one point?"
+vs. "which distinct points share a scoring ceiling?") and must never be
+confused or merged into a single column — a row can belong to a
+`point_group_id` group, a `mark_group_id` group, both, or neither,
+independently.
+
+### Known limitation: tiered exclusivity / partial credit cannot be expressed yet
+
+Some CXC mark schemes award graduated credit for the SAME sub-answer rather
+than a flat per-item cap — e.g. "identify: 1 mark; elaborate on that
+identification: 2 further marks" — where the elaboration credit is only
+available if the identification was also given, and a full vs. partial answer
+to the same underlying point earns different totals. The current
+`GRADING_SCHEMA` (one boolean `awarded` per mark point, no notion of
+dependency or tiering between points) cannot express this shape at all — it
+can only ask "was this exact point present, yes or no," not "how far did this
+one sub-answer go." Rows matching this shape are flagged
+`needs_manual_entry=1` rather than silently mis-scored by forcing them into
+the flat boolean model.
+
+This is treated as a known, accepted limitation for now, not a defect to keep
+chasing with additional extraction heuristics — fixing it properly would mean
+extending `GRADING_SCHEMA` itself (e.g. a per-point tier/dependency
+structure) and `compute_score()`'s scoring logic together, which is a
+grading-runtime change, not an extraction-pipeline one, and is out of scope
+for this build.
+
+---
+
 ## Stage 2 — Verify (Ricky, manual)
 
 Open `04_REPORTS/{subject}_mark_scheme_review.xlsx`. For each row:
@@ -356,6 +527,35 @@ Before declaring Stage 2 complete, verify **two separate things**:
 2. *(Sufficient)* A sample of `verified=1` rows were actually read against source pages, not just classified. Passing check 1 does not imply check 2.
 
 This stage is identical in spirit to the existing syllabus verification workflow. No new tooling required.
+
+### Recommended: total-marks invariant check
+
+Every question's mark scheme should sum to that question's own stated total
+(e.g. "Total 20 marks" per question, when the source states one). This check
+is NOT yet automated — during POB Paper 02 Stage 2 review it caught a real
+bug that a per-row content review had NOT caught: two `mark_group_id`-shaped
+answers under one question part had been incorrectly merged into a single
+capped group by an earlier automated fix, which reduced that question's total
+from 20 to 16 marks. Each individual row still read as plausible, correct
+content in isolation — the defect was only visible by summing the question's
+marks and comparing against its own stated total.
+
+Recommend this become a standard, ideally automated, Stage 2 exit gate for
+every future subject (sum `marks_value` grouped by question_num, respecting
+`mark_group_id` caps, and compare against the question's own stated
+"Total N marks" line) rather than a manual ad-hoc check repeated by memory
+each time. Not implemented in this build — scoped here as a well-defined
+follow-up task for whoever picks up Stage 2 tooling next.
+
+### Track unmapped rows in KNOWN_CONTENT_GAPS.md
+
+`KNOWN_CONTENT_GAPS.md` (repo root) tracks mark-scheme content that could not
+be mapped to any existing syllabus `objective_id` after a real search — not a
+one-off keyword-search miss, a genuine "this concept has no matching
+objective" finding. Stage 2 review should check this file and add to it
+whenever an objective-mapping pass leaves rows unmapped, so the gap is
+recorded once and doesn't need rediscovering on the next pass or the next
+subject.
 
 ---
 
@@ -530,17 +730,115 @@ The 8 `needs_manual_entry` rows are correctly-mapped but bundled multi-point ans
 
 The initial lock (before contamination cleanup) wrote 680 mark_points including the 128 contaminated rows; the cleanup re-lock reduced this to 552 genuine rows and zero orphans.
 
-**Stage 4 status:**
+**Stage 4 status (updated 2026-07-03 — the table above/note below predates a
+full stem-wiring pass and undercounted both groups; live-DB counts checked
+directly rather than assumed):**
 
 | Group | question_ids | Status |
 |---|---|---|
-| qb1–qb6 (Specimen 1, Q1–Q6) | 21 | ✓ Live in quiz picker (`-stem` chunks exist) |
-| qb8–qb15 (2005 specimen, Q1–Q8) | 19 | Locked, awaiting stem ingestion (pages 106–116) |
-| qb7(c)v7 order 1 (one salvaged point) | 1 | Locked, awaiting stem ingestion |
-| 2016 Specimen Q6 (3 qids) | 3 | Blocked — stems in a separate document not present in this PDF |
-| `needs_manual_entry` rows | 8 | Deferred to a future split-and-relock pass |
+| qb1–qb6 (Specimen 1, Q1–Q6) | 24 | ✓ Live in quiz picker (`-stem` chunks exist) |
+| qb8–qb15 (2005 specimen, Q1–Q8) | 25 | ✓ Live in quiz picker — wired via `tools/ingest_econ_2005_specimen_questions.py` (pages 107–111) + `tools/lock_econ_2005_specimen_stems.py`, its own `documents` row (`paper='Specimen Paper - 2005'`, distinct from the 2016-specimen row) |
+| qb15(i) (Dominica/CIF content) | 0 | REMOVED — confirmed contaminated (sourced from the unrelated Paper 03/2 data-response booklet, source_page 128, not real 2005-specimen Q8 content); deleted from `mark_points` in a follow-up cleanup pass rather than ever wired to a stem |
+| qb7 (all variants, Section B essay block) | 21 | Still NOT wired — source pages are genuinely ambiguous/contamination-prone (mixes Paper 03/2 boilerplate pages 100/102/104 with the 2005 specimen's own QUESTION-only pages 107–111, not its mark scheme); needs its own dedicated page-by-page investigation before any stem extraction is attempted, not a quick extension of the qb8–qb15 pattern |
+| `needs_manual_entry` rows | 8 | Still deferred to a future split-and-relock pass |
 
-The 19 ready-for-stem-ingestion question_ids (qb8–qb15) have verified mark points in `mark_points` and will become gradeable as soon as `tools/ingest_econ_specimen_stems.py` is run against the 2005 specimen pages (106–116). The 3 blocked qids require sourcing the 2016 Specimen question paper separately before they can be wired.
+**49 Economics questions are live in the quiz picker** (24 + 25). Both groups
+were verified content-correct via a full manual audit (every stem cross-checked
+against the literal source PDF text, every mark_points row cross-checked
+against its stem) that additionally found and fixed two real, pre-existing
+defect classes, neither specific to the pages-107–111 extraction that
+prompted the audit:
+
+- **Six stems (`ECON-qb1(b)(i)`, `ECON-qb1(c)(i)`, `ECON-qb2(a)(i)`,
+  `ECON-qb2(d)(i)`, `ECON-qb3(a)(i)`, `ECON-qb5(a)(i)`) showed only ONE of
+  TWO roman sub-parts the mark_points already graded** —
+  e.g. `ECON-qb2(a)(i)` displayed only "(i) Economic system" but its locked
+  mark_points also graded "(ii) Capital goods," which the student was never
+  shown. Fixed by appending the missing sub-part's real text (verified
+  against the source PDF) to each stem — additive text changes only, no
+  mark_points touched.
+- **Zero of Economics' mark_points had `mark_group_id`/`group_max_marks`
+  set** (the grouping mechanism `tools/extract_mark_scheme.py` added for
+  Principles_of_Business's "any N of M" pattern — see that subject's section
+  below — was never applied retroactively to Economics). This meant ~15
+  question_ids' "any N of M candidates" or "complete vs. partial definition"
+  mark points had no scoring cap, so a student answering exactly what was
+  asked could score well below 100% (denominator included marks for
+  candidates they were never required to state), and tiered definitions
+  risked double-counting. Fixed by assigning `mark_group_id`/`group_max_marks`
+  to 15 question_ids (18 groups, 111 `mark_points` rows) with a hand-checked
+  cap per group (dry-run verified: zero question_ids overshoot their stated
+  marks after the fix, using the same `point_group_id`-then-`mark_group_id`
+  dedup order `fetch_mark_points`/`compute_score` actually use at grading
+  time). One row (`ECON-qb2(d)(i)`'s single merged ATC/MC point,
+  `marks_value=3` against its own text's claimed "total 4 marks" and the
+  real exam's actual 2+4=6) was deliberately left unmodified — the stem was
+  completed, but correcting the value would need re-deriving the real
+  per-step rubric, not just arithmetic already visible in the row.
+
+`tools/ingest_econ_specimen_questions.py`/`ingest_econ_specimen_stems.py`
+(pages 73–84, Specimen 1) and `tools/ingest_econ_2005_specimen_questions.py`/
+`lock_econ_2005_specimen_stems.py` (pages 107–111, 2005 specimen) are BOTH
+now fully run — there is no pending stem-ingestion step for either group.
+Remaining Economics work is exactly the two rows above (qb7, `needs_manual_entry`)
+plus whatever the qb15(i) `mark_points` cleanup follow-up task turns up.
+
+### Principles_of_Business
+
+**Source:** `CSEC-Principles-of-Business-Syllabus-.pdf`. Two distinct embedded
+papers, handled via the `--paper` convention (see Stage 1, "Multi-paper
+subject handling" above):
+
+| Paper | Pages | Format | Status |
+|---|---|---|---|
+| Paper 02 | 108–120 | `question_lettered_parts` | Extraction, Stage 2 review, and objective mapping complete — see below |
+| Paper 032 | 130–137 | `flat_numbered_items` | Not yet started — no extraction run |
+
+#### Paper 02
+
+POB's embedded mark scheme carries no S.O. codes at all (unlike Economics), so
+every row's `mapped_objective_id` had to be resolved via the content-based
+keyword-matching fallback added to `fill_objective_ids()` this session (reuses
+`backend/ingest.py`'s `best_objective()`/`load_objectives()` two-pass keyword
+matcher directly, matched against `raw_excerpt` rather than `point_text` —
+individual `point_text` values are frequently single answer-bullet words with
+too little vocabulary to match confidently) plus manual Stage 2 review for the
+remainder.
+
+**Extraction:** 182 rows, covering Questions 1–5.
+
+**Stage 2 review — complete.** All 182 rows `verified=1`. Four-state
+classification, zero orphans:
+
+| Category | Count |
+|---|---|
+| Ready for lock (`verified=1`, no other flags) | 68 |
+| `parser_artifact=1` | 10 |
+| `excluded_reason` set | 0 |
+| `needs_manual_entry=1` | 108 |
+| **Total** | **182** |
+
+(4 of the 108 `needs_manual_entry=1` rows also carry `parser_artifact=1` —
+rubric-instruction-fragment rows such as "Elaborating," and "Identifying
+measure," under block 5 — correctly left unmapped, same as any other artifact
+row.)
+
+**Objective mapping:** of the 172 eligible rows (`parser_artifact != 1` and
+`excluded_reason` empty — the rows that could ever reach `mark_points`), 168
+carry a real `mapped_objective_id`. The remaining 4 sit within the 68-row
+"ready for lock" bucket above (Question 3(a)(i): Perfect competition /
+Monopoly / Monopolistic competition / Oligopoly — market structures) and are a
+genuine content gap, not a mapping-pass shortfall: no objective in POB's
+116-objective table covers market structures, confirmed by reading the
+relevant syllabus section directly. Logged in `KNOWN_CONTENT_GAPS.md`.
+
+**Stage 3 (lock):** not yet run. An earlier `lock_mark_scheme.py --dry-run`
+correctly refused via the Rule-1 unmapped-row gate while mapping coverage was
+still incomplete. A fresh dry-run against the now-168/172-mapped CSV has not
+been re-verified as of this note (documentation-only session — no scripts
+were run to confirm).
+
+**Stage 4 (wire):** not started — blocked behind Stage 3.
 
 ---
 
@@ -575,4 +873,13 @@ started rather than marked complete on assumption.
 However all 21 live Economics -stem chunks still have page=NULL, so 0 questions
 currently surface in the quiz picker. Stem page backfill still required before
 Economics grading is actually usable.
+
+**POB Paper 02 note:** Extraction complete (182 rows). Stage 2 review complete
+— 182/182 `verified=1`, zero classification orphans (68 ready-for-lock / 10
+artifact / 0 excluded / 108 manual-entry, 4 of which also carry artifact=1).
+Objective mapping: 168 of 172 eligible rows mapped (content-based fallback +
+manual review); the remaining 4 are a genuine content gap (Question 3(a)(i),
+market structures — see `KNOWN_CONTENT_GAPS.md`), not an unresolved mapping
+defect. Lock (Stage 3) NOT yet run — a dry-run has not been re-verified since
+mapping coverage reached 168/172. Paper 032 (pages 130–137) not yet started.
 ```

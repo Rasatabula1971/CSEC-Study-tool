@@ -75,27 +75,70 @@ SYLLABUS_GRADING_SCHEMA = {
 
 
 def compute_score(grading: dict, mark_points_db: list) -> dict:
-    """Deterministic WEIGHTED scoring (Stage 10). Never delegated to the model.
+    """Deterministic WEIGHTED, GROUP-CAPPED scoring (Stage 10 + mark-point
+    grouping). Never delegated to the model.
 
     Each point's weight is its `marks_value` read from the DB row (never from the
     model's output -- the model only supplies the awarded boolean). A CSEC question
     worth [1, 2, 1] marks that misses only the 2-mark point scores 50%, not 67%.
     Points the model returns that have no matching DB mark point are ignored.
+
+    Mark points sharing one `mark_group_id` (CXC's "any N of M items, X
+    marks total" convention -- e.g. 6 candidate reasons, any 4 creditable,
+    4 marks max) are summed together and the group's total is CAPPED at
+    that group's `group_max_marks` -- both the awarded sum AND the possible
+    total are capped, so a student who correctly states every one of 6
+    candidate items scores 100% for that group (4 of 4), not a diluted
+    4-of-6. `mark_group_id` is DISTINCT from `point_group_id` (the older
+    multi-objective fanout-dedup key `fetch_mark_points()` already collapses
+    before this function ever sees the rows) -- unrelated columns, unrelated
+    purposes.
+
+    A row with `mark_group_id` absent or NULL (every pre-existing Economics
+    mark_points row, and any future ungrouped row) is treated as its own
+    independent group of exactly one point -- this reproduces the flat-sum
+    behaviour exactly for any input with no grouped rows, which is the
+    entire live Economics grading path today. `mark_points_db` dicts are
+    not required to carry `mark_group_id`/`group_max_marks` keys at all
+    (`.get()`, not `[]`, throughout) so callers built before this feature
+    existed keep working unchanged.
     """
     mp_by_id = {mp["mark_point_id"]: mp for mp in mark_points_db}
-    awarded_marks = 0
-    total_marks = 0
+
+    # group_key -> {"cap": int|None, "awarded": int, "total": int}
+    groups: dict = {}
+    group_order: list = []
     missed = []
+
     for p in grading["points"]:
         mp = mp_by_id.get(p["mark_point_id"])
         if not mp:
             continue
         weight = mp["marks_value"] if mp["marks_value"] else 1
-        total_marks += weight
+
+        # Ungrouped rows (mark_group_id absent/NULL) are each their own
+        # singleton group, keyed by their own mark_point_id so distinct
+        # ungrouped points never collide with each other.
+        group_key = mp.get("mark_group_id") or mp["mark_point_id"]
+        if group_key not in groups:
+            groups[group_key] = {"cap": mp.get("group_max_marks"), "awarded": 0, "total": 0}
+            group_order.append(group_key)
+
+        g = groups[group_key]
+        g["total"] += weight
         if p["awarded"]:
-            awarded_marks += weight
+            g["awarded"] += weight
         else:
             missed.append(p["mark_point_id"])
+
+    awarded_marks = 0
+    total_marks = 0
+    for key in group_order:
+        g = groups[key]
+        cap = g["cap"]
+        total_marks += min(g["total"], cap) if cap is not None else g["total"]
+        awarded_marks += min(g["awarded"], cap) if cap is not None else g["awarded"]
+
     pct = round(100 * awarded_marks / total_marks) if total_marks else 0
     return {
         "score_pct": pct,
@@ -331,7 +374,7 @@ def fetch_mark_points(db: sqlite3.Connection, question_id: str) -> list[dict]:
     rows = db.execute(
         """
         SELECT mark_point_id, objective_id, point_text, marks_value, point_order,
-               point_group_id
+               point_group_id, mark_group_id, group_max_marks
         FROM   mark_points
         WHERE  question_id = ?
         ORDER  BY point_order
