@@ -68,29 +68,55 @@ pipelines progress to the objective-mapping stage.
 
 ## Mark Scheme Pipeline Notes
 
-### POB specimen mark scheme — 108 deferred rows (`needs_manual_entry=1`)
+### POB specimen mark scheme — RESOLVED (was: 108 deferred rows)
 
 File: `Principles_of_Business_paper_02_mark_scheme_review.csv`
 
-These rows were verified against the source PDF during the original Stage 2
-review (`verified=1`, all 182 rows) but classified `needs_manual_entry=1`
-because their content is bundled — multiple distinct mark points combined
-into one oversized answer that needs to be split into separate gradeable
-rows before it can be locked. This is a different defect from
-Information_Technology's deferred rows (which were LLM over-extraction
-beyond a stated mark cap, now resolved) — POB's issue is restructuring, not
-over-extraction.
+**Status: fully resolved.** All 182 rows now fall into one of the four
+canonical classification states, zero rows remain `needs_manual_entry=1`,
+and **168 specimen mark points are locked** (alongside the 2447 pre-existing
+worked-solution mark points from `ingest_solutions.py`, which the DELETE-
+scope fix below protected — total POB `mark_points` = 2615).
 
-This session, the DELETE-scope bug in `lock_mark_scheme.py` (scoped by
-subject rather than by pipeline) was fixed — it would otherwise have
-destroyed the 2447 existing worked-solution mark points from
-`ingest_solutions.py` on POB's first lock. POB's 64 clean, non-bundled rows
-were locked successfully after the fix. The 108 bundled rows were not
-revisited and remain `needs_manual_entry=1`, unlocked.
+The original "108 bundled rows, needs splitting" characterization (recorded
+here earlier this session) turned out to be **wrong for most of the set**
+once each row's actual content was audited against its `group_max_marks`
+cap rather than assumed from the generic `needs_manual_entry` definition.
+The real breakdown:
 
-Separately, 4 rows (market structures — Perfect competition/Monopoly/
-Monopolistic competition/Oligopoly) are `excluded_reason` rows, already
-documented above and already resolved this session — not part of this gap.
+- **93 rows** were genuinely fine as-is — the CXC "any N of M items, X marks
+  total" pattern (list several valid answer candidates, `group_max_marks`
+  caps the awarded total at grading runtime regardless of how many rows
+  match). No splitting needed; promoted and locked directly.
+- **11 rows** (`5(a)(i)-g1`'s 6 content rows + `5(a)(ii)`'s 5 rows) had a
+  genuine content-fidelity defect: `point_text` was truncated mid-sentence
+  (e.g. `"Setting up schools to provide specialized training, for"`) —
+  confirmed via `repr()`, not a display artifact. Fixed by re-transcribing
+  the complete text from the source PDF, then promoted and locked.
+- **4 rows** (`5(a)(i)-g1`, point_order 16–19) were rubric-instruction
+  fragments mis-captured as content — verbatim matches to the extraction
+  module's own documented failure-mode examples ("Describing two measures,
+  each", "Identifying measure,", "Elaborating,", plus an arithmetic-echo
+  residue "(2 x 2) = ()"). Reclassified `excluded_reason=
+  'rubric_instruction_fragment'` (not `parser_artifact=1` — the codebase
+  enforces those two fields as mutually exclusive on one row).
+- **1 structural bug found and fixed along the way:** a pre-existing group,
+  `4(c)(i)-g4`, restarted its `point_order` counter at 1 instead of
+  continuing the same part's running sequence (1–9 across `g1`/`g2`/`g3`),
+  producing a `mark_point_id` collision the moment both groups became
+  eligible simultaneously. Renumbered to continue the sequence (10–15),
+  per the extraction module's own documented continuous-counter invariant.
+  This was latent in the CSV before this session and had simply never
+  surfaced, since the two colliding groups had never both been eligible at
+  the same time until now.
 
-**Resolution path:** split each bundled answer into its individual mark
-points (splitting task, not a cap-scoping fix), then promote and re-lock.
+Also fixed this session: the DELETE-scope bug in `lock_mark_scheme.py`
+(scoped by subject rather than by pipeline) — it would otherwise have
+destroyed the 2447 existing worked-solution mark points on POB's first lock.
+Now scoped to `doc_id IS NULL`, which only ever matches rows this pipeline
+itself wrote.
+
+Final classification counts: 168 locked (`verified=1`, no other flags),
+6 `parser_artifact=1` (pre-existing, unrelated to this pass), 8
+`excluded_reason` set (4 market structures, documented above + 4 rubric-
+instruction-fragment, this pass), 0 `needs_manual_entry=1`.
