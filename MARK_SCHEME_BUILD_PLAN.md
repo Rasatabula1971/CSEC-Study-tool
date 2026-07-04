@@ -956,6 +956,114 @@ inferred from the insert count.
 deliberately unlocked pending a future decision on the tiered-exclusivity
 grading limitation (see Stage 2 note above) — everything else is live.
 
+### Principles_of_Accounts
+
+**Source:** a dedicated bundle PDF (not the syllabus PDF itself — same
+pattern as Information_Technology), `Official CXC Principles of Accounts
+Mark Schemes and Keys from Syllabus Bundle.pdf`, 19 pages total.
+
+**Internal document structure (confirmed via full page-by-page read before
+extraction, per the Stage 1 checklist):**
+
+| Pages | Content | Treatment |
+|---|---|---|
+| 1 | Overall title page | Out of scope |
+| 2 | Paper 01 (MCQ) answer key with Syll. Ref. codes | Out of scope (Paper 1 is a separate future build, not this pipeline) |
+| 3 | Paper 02 cover | Out of scope |
+| 4-13 | Paper 02 Key and Mark Scheme, Q1-5 (doc code `01239020/KMS/SPEC 2017`) | **Extracted this session** |
+| 14 | Paper 032 cover | Out of scope (Paper 032 deferred) |
+| 15 | Paper 032 Key, items 1-5 (doc code `01239032/K/SPEC 2017`) | Not yet extracted |
+| 16 | **Ambiguous** — doc code matches Paper 02 (`01239020/KMS/SPEC 2017`) but content is bare-numbered items 6-8 continuing Paper 032's item sequence | Excluded from both papers pending Ricky's manual page-image read — see `KNOWN_CONTENT_GAPS.md` |
+| 17 | Paper 032 Key, items 9-10 (doc code `01239032/K/SPEC 2017`) | Not yet extracted |
+| 18 | Paper 032 Mark Scheme (profile grid) cover | Out of scope |
+| 19 | Paper 032 profile-allocation table (K/A/I columns per item, no per-item text) | Not yet extracted |
+
+Unlike Economics/Integrated_Science's single continuous embedded document,
+Paper 02's own page range (4-13) is clean and contiguous — the ambiguity is
+confined to the single page 16, which sits physically between two Paper 032
+pages but carries Paper 02's document code. This is the same class of defect
+Rule 3's checklist exists to catch; rather than guess the assignment, page 16
+was left out of this session's extraction entirely (see
+`KNOWN_CONTENT_GAPS.md`'s "Principles_of_Accounts" section for the full
+reasoning and both candidate explanations).
+
+**Extraction:** 127 rows across Questions 1-5, no S.O. codes present (same as
+POB — content-based `fill_objective_ids()` fallback used throughout). Zero
+`[REVIEW NEEDED]` rows (every part cleared the LLM fallback on the first
+pass), zero page gaps, zero `question_block_id` collisions. Per-question
+`marks_value` sums (respecting `mark_group_id` caps) verified against the
+source PDF's own per-part `(N marks)` annotations: Q1=20, Q2=20, Q3=20,
+Q4=20, Q5=20 — all exact, including two compound parts where CXC's own
+labeling only shows the first roman numeral or no roman numeral at all for a
+continuation ((a)(i) bucket correctly holds both the Net Profit AND Gross
+Profit % sub-answers, 4 marks combined; (b) correctly holds both the Balance
+Sheet AND the Current Ratio continuation from the next page, 11 marks
+combined) — content and totals are correct per part-bucket, the bucket LABEL
+just doesn't reflect the full roman-numeral range it covers. This is the
+existing `needs_manual_entry` bundling case (see Stage 1 "Row classification
+scheme"), not a new defect class; all 127 rows are flagged
+`needs_manual_entry=1` for that reason, matching Integrated_Science's initial
+state before its Stage 2 review cleared 103 of 117 as "already clean, only
+flagged because of the LLM-fallback path."
+
+**Objective mapping:** 112 of 127 rows mapped directly via the keyword
+matcher; the remaining 15 (Question 3(d) payment methods, Question 5(e)
+co-operative essentials) were assigned candidate mappings (`POA-11.1`,
+`POA-9.1`) after a direct read of the objectives table found clear topical
+matches the keyword threshold missed — flagged for Ricky's Stage 2
+confirmation rather than treated as final, per `KNOWN_CONTENT_GAPS.md`.
+
+**Stage 2 (verify) complete (2026-07-03).** Ricky reviewed all 127 rows
+against the source PDF and confirmed them (`verified=1` across the board,
+including the two candidate objective mappings above). Every row also
+carries a `mark_group_id` cap (the "any N of M items" pattern) — a
+structural re-check of all 20 question-parts found none of them exhibit
+the tiered/mutually-exclusive scoring shape the flat boolean `GRADING_SCHEMA`
+can't express (unlike Integrated_Science's 9 held-back rows), so
+`needs_manual_entry` was cleared to 0 on all 127 rows rather than deferring
+any of them.
+
+**Stage 3 (lock) complete (2026-07-03).** `tools/lock_mark_scheme.py
+--subject Principles_of_Accounts --paper paper_02` locked **127 mark_points
+across 19 distinct objectives** (`mark_scheme_locks` row recorded,
+page_range "4-13"). 31 pre-existing, unrelated `Principles_of_Accounts`
+mark_points (a separate earlier ingestion pass) were confirmed untouched —
+the lock's DELETE-then-insert is correctly scoped to just this pipeline's
+own `-qb`-pattern rows.
+
+**Stage 4 (wire) complete (2026-07-03).** Real, page-cited question text was
+extracted via a NEW script, `tools/ingest_poa_specimen_questions.py` — from
+a SEPARATE source document than the mark scheme itself: the "Specimen
+Papers" bundle (`Official CXC Principles of Accounts Specimen Papers from
+Syllabus Bundle.pdf`, pages 19-35), not the "Mark Schemes" bundle. All 20
+locked question_ids resolved to real parsed units on the first pass, but a
+genuine extraction defect was found and fixed before locking: Q4 and Q5 each
+introduce a NEW scenario mid-question (a company/data table for a later
+lettered part, e.g. "Robert More Company Limited..." before Q4(c),
+"Jamrock Charity Club..." before Q4(d), "Quick Fix Electronics..." before
+Q5(c)) that the parser's segment-boundary logic bled onto the PRECEDING
+part's stem instead of the part it actually belongs to (confirmed by
+direct comparison against the real PDF: the preceding part's own answer
+space ends at its own "(N marks)" line, and the new scenario sits between
+that and the next lettered part with no marker of its own). Fixed via a
+small, explicit, hand-verified `_SCENARIO_BLEED_FIXES` list (3 entries) —
+deliberately NOT a general "cut off trailing text after (N marks)" rule,
+since Q2(a)'s legitimate trailing blank cash-book answer template (which
+DOES belong with (a) itself) proves that shape alone can't distinguish the
+two cases. `tools/lock_poa_specimen_stems.py` (new, mirrors
+`lock_pob_specimen_stems.py`) inserted **20 stem chunks, 0 with
+page=NULL** — confirmed by an independent DB query joining `mark_points` to
+`chunks`, not just the lock script's own printed summary: **20 gradeable
+Principles_of_Accounts questions**, 127 mark_points total across them
+(4+11+5+8+7+5+11+2+3+6+8+4+7+10+4+6+4+7+6+9 = 127, matching Stage 3 exactly).
+
+**All four gates are now complete for Principles_of_Accounts' Paper 02 2017
+Specimen.** Nothing remains deferred for this specimen (unlike Integrated_
+Science's 14 held-back rows) — every locked mark point reached `mark_points`
+and every question_id has a live, page-cited stem. Paper 032 (items 1-10)
+and the page-16 ambiguity (see `KNOWN_CONTENT_GAPS.md`) remain open for a
+future session, same priority order as every other subject's Paper 032.
+
 ---
 
 ## Build tracker

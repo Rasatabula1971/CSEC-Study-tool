@@ -1264,6 +1264,32 @@ essay block whose source pages mix unrelated Paper 03/2 boilerplate with the
 2005 specimen's question-only pages — genuinely ambiguous, needs its own
 investigation) and the 8 `needs_manual_entry` bundled rows.
 
+**MS-5 note (2026-07-03) — Principles_of_Accounts Paper 02 2017 Specimen: ALL
+FOUR GATES COMPLETE.** Mark scheme source is a dedicated 19-page bundle PDF
+(like IT's, not embedded in the syllabus); the question-paper text for
+stems came from a SEPARATE "Specimen Papers" bundle. Stage 1: Paper 02 (Q1-5,
+pages 4-13) extracted cleanly — 127 rows, 0 `[REVIEW NEEDED]`, 0 page gaps,
+0 collisions, per-question marks totals verified exact (20/20/20/20/20). No
+S.O. codes present (content-based mapping fallback, same as POB) — 112/127
+mapped automatically, 15 assigned candidate mappings (`POA-11.1`, `POA-9.1`)
+that Ricky confirmed in Stage 2. Stage 2: all 127 rows verified against the
+source PDF; `needs_manual_entry` cleared to 0 on all 127 (none show
+Integrated_Science's tiered/mutually-exclusive scoring shape). Stage 3:
+`tools/lock_mark_scheme.py --subject Principles_of_Accounts --paper
+paper_02` locked **127 mark_points across 19 objectives** (31 pre-existing,
+unrelated mark_points confirmed untouched). Stage 4: `tools/
+ingest_poa_specimen_questions.py` (new) extracted real, page-cited question
+text from the Specimen Papers bundle (pages 19-35) — fixed one genuine
+defect first (a scenario setup for a later part bleeding into the preceding
+part's stem, 3 instances) — then `tools/lock_poa_specimen_stems.py` (new)
+inserted **20 stem chunks, 0 with page=NULL**: independently confirmed
+**20 gradeable Principles_of_Accounts questions** live in the quiz picker,
+127 mark_points total across them (exact match to Stage 3). One page (16 of
+the Mark Schemes bundle) is ambiguous between Paper 02 and Paper 032 and was
+deliberately excluded — see `KNOWN_CONTENT_GAPS.md`. Paper 032 (items 1-10)
+not yet extracted, deferred per the standard priority order. Full detail in
+`MARK_SCHEME_BUILD_PLAN.md`'s "Principles_of_Accounts" section.
+
 **POB Paper 02 note:** Extraction complete (182 rows, Questions 1-5). Stage 2
 review complete — 182/182 `verified=1`, zero classification orphans (68
 ready-for-lock / 10 artifact / 0 excluded / 108 manual-entry, 4 of which also

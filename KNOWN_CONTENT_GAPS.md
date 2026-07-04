@@ -102,6 +102,67 @@ above are unmapped.
 
 ---
 
+## Principles_of_Accounts
+
+### Paper 02 (Specimen, pages 4-13 of the Mark Schemes bundle) — two candidate mappings pending Ricky's confirmation
+
+**Question 3(d) — "Two types of payment for goods purchased" (6 rows, 2 marks
+capped)** — Standing order / PayPal / Cash / Cheques / Direct debit / EFTPOS.
+
+**Question 5(e) — "List 3 essentials of a Co-operative" (9 rows, 1 mark
+each)** — members-also-customers, elected board, tax exemption, member
+ownership, etc.
+
+**Status:** the content-based keyword matcher (`fill_objective_ids()`'s
+two-pass fallback — this mark scheme has no S.O. codes, same as POB) left
+both parts unmapped on the automated pass. A direct read of the objectives
+table found strong topical candidates that the matcher's keyword-overlap
+threshold missed on this short vocabulary:
+
+- Question 3(d) → `POA-11.1` ("list methods of payment")
+- Question 5(e) → `POA-9.1` ("identify the essential features of limited
+  liability companies, co-operatives and non-profit organisations")
+
+Both were assigned in the CSV as candidate mappings (this was Claude Code's
+read, not a subject-matter-verified assignment — per the build plan's
+verification protocol, Ricky should confirm both against the syllabus text
+during Stage 2 review, same discipline as Integrated_Science's `INTSCI-2.5.1`
+resolution above). If confirmed, no further action; if wrong, correct
+`mapped_objective_id` directly in the CSV/Excel before Stage 3 lock.
+
+### Page 16 ambiguity — needs Ricky's manual read before Paper 032 work starts
+
+The 19-page Mark Schemes bundle (`Official CXC Principles of Accounts Mark
+Schemes and Keys from Syllabus Bundle.pdf`) has one page whose paper
+assignment could not be determined from text alone. Page 16's header/doc-code
+reads `01239020/KMS/SPEC 2017` — Paper 02's own code, matching pages 4-13 —
+but its content is bare-numbered items `6.`/`7.`/`8.` (a full Cash Book table,
+a one-line expense example, a Trading and P&L account) that read as a numeric
+continuation of Paper 032's item-1-5 (page 15) / item-9-10 (page 17) sequence
+rather than Paper 02's `Question N` lettered-part style used on every other
+Paper 02 page. Could genuinely be Paper 02's own Question 6-8 using a
+different heading convention for later questions, or a Paper 032 items-6-8
+page whose header metadata was mis-stamped during CXC's own PDF assembly
+(the same class of defect as the Economics `qb6(d)` and Integrated_Science
+Q4 mislabels documented elsewhere in this file / the build plan). The
+specimen question-paper PDF (`Official CXC Principles of Accounts Specimen
+Papers from Syllabus Bundle.pdf`) can't resolve it by cross-check either —
+its Paper 02 section (pages 18-38) is a blank answer-booklet template with
+barcode areas and no visible question text.
+
+**Deliberately excluded from both papers' extraction pending a manual read of
+the actual page image** (not just the extracted text layer, which is
+identical either way) — see `tools/mark_scheme_page_ranges.json`'s
+`Principles_of_Accounts` entry note. Paper 02's own Q1-5 extraction (pages
+4-13, unaffected by this ambiguity) is complete and does not depend on this
+being resolved.
+
+**Paper 032 (items 1-10, pages 15/17/19) not yet extracted at all** —
+deferred, same priority order every other subject follows (Paper 02 first).
+Its item-6-8 slot depends on the page 16 resolution above.
+
+---
+
 ## Economics
 
 *(No gaps recorded yet — Economics' mark scheme audit predates this
