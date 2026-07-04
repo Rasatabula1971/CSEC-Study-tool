@@ -1609,24 +1609,20 @@ def _tab_extract_points_for_segment(
     return points
 
 
-def parse_mark_scheme_tabular(
-    pdf_path: str, start_page: int, end_page: int, *, dry_run: bool = False,
-) -> list[dict]:
-    """Parse a tabular-layout (SO | Question | Key | Mark) mark scheme --
-    Information_Technology's format, confirmed incompatible with
-    parse_mark_scheme()'s prose-oriented structural parser (see the module
-    note above _RE_TAB_QUESTION_LINE). Same return contract as
-    parse_mark_scheme(): a list of row dicts matching CSV_COLUMNS except
-    mapped_objective_id and verified, filled in later by the shared
-    fill_objective_ids()/write_csv() pipeline -- print_summary() and
-    _print_page_gap_report() are also shared unchanged, since every field
-    they read is present in these rows too.
-    """
-    if not _FITZ_AVAILABLE:
-        sys.exit("ERROR: PyMuPDF not installed. Run: pip install pymupdf")
+def _tab_segments_to_rows(segments: list[dict], warnings: list[str], *, dry_run: bool = False) -> list[dict]:
+    """Turn a list of scored segments (the shared shape both
+    parse_mark_scheme_tabular's and parse_mark_scheme_syllref's segment
+    builders produce -- {question_num, part, roman, so_codes, mark_value,
+    text, source_page, mid_so_shift}) into CSV row dicts.
 
-    tokens = _tab_tokenize(pdf_path, start_page, end_page)
-    segments, warnings = _tab_build_segments(tokens)
+    Extracted from parse_mark_scheme_tabular so a second tabular-style
+    layout (a different table structure entirely -- see
+    parse_mark_scheme_syllref) can reuse the same segment->row logic without
+    duplicating it. Nothing here is Information_Technology-specific; the
+    block-id/question_group counters, mark_group_id/point_group formula, and
+    point-splitting call are all format-agnostic given a segment in the
+    shape above.
+    """
     for w in warnings:
         print(f"  [warning] {w}")
 
@@ -1692,6 +1688,264 @@ def parse_mark_scheme_tabular(
             })
 
     return rows
+
+
+def parse_mark_scheme_tabular(
+    pdf_path: str, start_page: int, end_page: int, *, dry_run: bool = False,
+) -> list[dict]:
+    """Parse a tabular-layout (SO | Question | Key | Mark) mark scheme --
+    Information_Technology's format, confirmed incompatible with
+    parse_mark_scheme()'s prose-oriented structural parser (see the module
+    note above _RE_TAB_QUESTION_LINE). Same return contract as
+    parse_mark_scheme(): a list of row dicts matching CSV_COLUMNS except
+    mapped_objective_id and verified, filled in later by the shared
+    fill_objective_ids()/write_csv() pipeline -- print_summary() and
+    _print_page_gap_report() are also shared unchanged, since every field
+    they read is present in these rows too.
+    """
+    if not _FITZ_AVAILABLE:
+        sys.exit("ERROR: PyMuPDF not installed. Run: pip install pymupdf")
+
+    tokens = _tab_tokenize(pdf_path, start_page, end_page)
+    segments, warnings = _tab_build_segments(tokens)
+    return _tab_segments_to_rows(segments, warnings, dry_run=dry_run)
+
+
+# ── Syll.-Ref tabular layout (Integrated_Science) ────────────────────────────
+# Integrated_Science's embedded Paper 02 key-and-mark-scheme (pages 163-174 of
+# csec-integrated-science-syllabus_effectiveforexamsfrom2027.pdf) is tabular
+# like Information_Technology's, but a DIFFERENT table shape -- confirmed by
+# direct page-by-page reading, not assumed from IT's pattern (per this
+# project's own rule: one subject's clean layout is not evidence for the
+# next's). Four columns: "Syll. Ref." | "Possible Response" | "Instructions
+# or Comments" | "Marks (KC UK XS)". Differences from IT's layout that make
+# IT's tokenizer/regex set the wrong fit here, not just a smaller variant of
+# it:
+#   - The part label combines letter+roman on ONE line ("(a) (i)"), with the
+#     Syll. Ref CODE appearing on the line immediately AFTER the label --
+#     the reverse order from IT, where the SO code precedes the label.
+#   - Syll. Ref codes are bare dotted TRIPLES ("1.2.3" = module.topic.obj,
+#     matching this subject's objective_id scheme directly), never "S.O:"-
+#     prefixed and never colon-separated.
+#   - The literal "Question N" header repeats on EVERY page as table-header
+#     furniture (not just once, and never suffixed "cont'd") -- a genuinely
+#     new question always has a new N; the same N repeating is page
+#     continuation, not a new question, and must not reset which lettered
+#     part is "open" (see _syllref_tokenize's last_q_num guard). Getting
+#     this wrong silently drops every segment that continues onto a second
+#     page with no letter of its own (e.g. Q1(b)(iii) on page 165, Q6(b)(iii)
+#     on page 174), which is exactly the defect a first extraction pass (no
+#     layout set, fell through to the prose parser) produced -- entire
+#     sub-parts absorbed as unattributed text or dropped outright, confirmed
+#     against pages 164-174 directly (Q1(a)(iii)/(a)(iv), Q1(b)(i)/(b)(ii),
+#     Q2(a)(i)/(a)(iii) were missing from that CSV entirely).
+_RE_SYLLREF_QUESTION      = re.compile(r"^Question\s+(\d+)\s*$", re.IGNORECASE)
+_RE_SYLLREF_LABEL_FULL    = re.compile(r"^\(([a-zA-Z])\)\s*\(([ivxlIVXL]+)\)\s*$")
+_RE_SYLLREF_LABEL_ROMAN   = re.compile(r"^\(([ivxlIVXL]+)\)\s*$")
+_RE_SYLLREF_LABEL_PART    = re.compile(r"^\(([a-zA-Z])\)\s*$")
+_RE_SYLLREF_CODE          = re.compile(r"^(\d+)\.(\d+)\.(\d+)\s*$")
+_RE_SYLLREF_MARK_VALUE    = re.compile(r"^(\d+)\s*$")
+_RE_SYLLREF_TOTAL         = re.compile(r"^total\s*$", re.IGNORECASE)
+_RE_SYLLREF_DOC_CODE      = re.compile(r"^0\d{6,}/")
+# Confirmed verbatim (case-insensitive, after strip) repeating page furniture
+# on pages 163-174. "integrated scoence" is a real typo in the source PDF's
+# running header -- kept verbatim, not "corrected", since matching must be
+# against what the PDF text layer actually emits.
+_SYLLREF_BOILERPLATE_EXACT = {
+    "syll.", "ref.", "possible response", "instructions or comments", "marks",
+    "kc uk xs", "paper 02", "key and mark scheme",
+    "integrated scoence", "integrated science",
+    "caribbean secondary education certificate", "examination", "specimen paper",
+}
+
+
+def _syllref_tokenize(pdf_path: str, start_page: int, end_page: int) -> list[dict]:
+    """Turn the Syll.-Ref table's lines into a flat token list, same {kind,
+    val, page} shape as _tab_tokenize. kind is one of: question_open,
+    total_marker, label, so_code, mark_value, content.
+
+    label's val is (part_letter_or_None, roman_or_None): a fresh lettered
+    part with no roman yet is (letter, None); a combined "(a) (i)" opener is
+    (letter, roman); a bare roman continuation ("(ii)") is (None, roman).
+    Unlike IT's tokenizer, no SO-attachment pass is needed downstream -- the
+    code always follows its label directly in this layout, so it is simply
+    appended to whichever segment is open (see _syllref_build_segments).
+
+    part_open only resets on a genuinely NEW question number or a "Total"
+    marker -- never on a same-number "Question N" repeat, which is page
+    furniture here (see module note above). The leading line of every page
+    is unconditionally dropped when it is a bare integer (the printed page
+    number) so it can never be misread as a Marks-column value.
+    """
+    doc = fitz.open(pdf_path)
+    tokens: list[dict] = []
+    part_open = False
+    last_q_num: str | None = None
+    for i in range(start_page - 1, min(end_page, len(doc))):
+        page_num = i + 1
+        first_line = True
+        for raw_line in doc[i].get_text().split("\n"):
+            s = raw_line.strip()
+            if not s:
+                continue
+            if first_line:
+                first_line = False
+                if re.match(r"^\d+$", s):
+                    continue  # printed page number -- never content
+            low = s.lower()
+            if low in _SYLLREF_BOILERPLATE_EXACT or _RE_SYLLREF_DOC_CODE.match(s):
+                continue
+            m = _RE_SYLLREF_QUESTION.match(s)
+            if m:
+                qn = m.group(1)
+                tokens.append({"kind": "question_open", "val": qn, "page": page_num})
+                if qn != last_q_num:
+                    part_open = False
+                last_q_num = qn
+                continue
+            if _RE_SYLLREF_TOTAL.match(s):
+                tokens.append({"kind": "total_marker", "val": None, "page": page_num})
+                part_open = False
+                continue
+            m = _RE_SYLLREF_LABEL_FULL.match(s)
+            if m and re.match(r"^[ivxlIVXL]+$", m.group(2)):
+                tokens.append({
+                    "kind": "label",
+                    "val": (m.group(1).lower(), m.group(2).lower()),
+                    "page": page_num,
+                })
+                part_open = True
+                continue
+            if part_open:
+                m = _RE_SYLLREF_LABEL_ROMAN.match(s)
+                if m and re.match(r"^[ivxlIVXL]+$", m.group(1)):
+                    tokens.append({"kind": "label", "val": (None, m.group(1).lower()), "page": page_num})
+                    continue
+            m = _RE_SYLLREF_LABEL_PART.match(s)
+            if m:
+                tokens.append({"kind": "label", "val": (m.group(1).lower(), None), "page": page_num})
+                part_open = True
+                continue
+            m = _RE_SYLLREF_CODE.match(s)
+            if m:
+                tokens.append({
+                    "kind": "so_code",
+                    "val": f"{m.group(1)}.{m.group(2)}.{m.group(3)}",
+                    "page": page_num,
+                })
+                continue
+            m = _RE_SYLLREF_MARK_VALUE.match(s)
+            if m:
+                tokens.append({"kind": "mark_value", "val": int(m.group(1)), "page": page_num})
+                continue
+            tokens.append({"kind": "content", "val": s, "page": page_num})
+    return tokens
+
+
+def _syllref_build_segments(tokens: list[dict]) -> tuple[list[dict], list[str]]:
+    """Group Syll.-Ref tokens into scored segments -- one per lettered/roman
+    part. Same segment shape _tab_build_segments produces (question_num,
+    part, roman, so_codes, mark_value, text, source_page, mid_so_shift), so
+    _tab_segments_to_rows can consume either's output unchanged.
+
+    A segment closes -- committing its candidate mark value -- on the next
+    label, total marker, or question_open token, exactly like
+    _tab_build_segments; a bare mark-value line seen after a candidate is
+    already set is folded back into content with a warning rather than
+    silently overwriting (same "second bare integer is wrapped content, not
+    a second mark" reasoning IT's build_segments documents). This is what
+    makes page-boundary furniture (a repeated "Question N", or a stray
+    Marks-column digit belonging to a DIFFERENT already-closed segment)
+    harmless even without being exhaustively filtered: it either lands while
+    segment_open is False (silently dropped, per the same guard IT's segments
+    use) or, in the one case where a segment is still open across a page
+    break (its own mark value not yet followed by the next label), gets
+    folded into that segment's trailing content instead of corrupting its
+    mark value.
+    """
+    segments: list[dict] = []
+    warnings: list[str] = []
+
+    cur_q = None
+    cur_part = None
+    cur_roman = None
+    segment_open = False
+    seg_so_codes: list[str] = []
+    candidate_mark = None
+    content: list[str] = []
+    seg_page = None
+
+    def close():
+        nonlocal segment_open, seg_so_codes, candidate_mark, content, seg_page
+        if segment_open and candidate_mark is not None:
+            text = " ".join(t for t in content if t).strip()
+            distinct_so = list(dict.fromkeys(x for x in seg_so_codes if x))
+            segments.append({
+                "question_num": cur_q, "part": cur_part, "roman": cur_roman,
+                "so_codes": distinct_so, "mark_value": candidate_mark,
+                "text": text, "source_page": seg_page,
+                "mid_so_shift": len(distinct_so) > 1,
+            })
+        segment_open, content, candidate_mark, seg_so_codes, seg_page = False, [], None, [], None
+
+    for t in tokens:
+        k, val, pg = t["kind"], t["val"], t["page"]
+        if k == "question_open":
+            close()
+            cur_q = val
+        elif k == "total_marker":
+            close()
+        elif k == "label":
+            close()
+            part, roman = val
+            if part is not None:
+                cur_part = part
+            cur_roman = roman
+            segment_open = True
+            seg_so_codes = []
+            seg_page = pg
+        elif k == "so_code":
+            if segment_open:
+                seg_so_codes.append(val)
+        elif k == "mark_value":
+            if not segment_open:
+                continue
+            if candidate_mark is None:
+                candidate_mark = val
+            else:
+                label = f"Q{cur_q}({cur_part})" + (f"({cur_roman})" if cur_roman else "")
+                warnings.append(
+                    f"{label} page {pg}: second bare mark-value line {val} seen after "
+                    f"{candidate_mark} was already captured -- treated as wrapped "
+                    "content text, not a new mark value."
+                )
+                content.append(str(val))
+        elif k == "content":
+            if not segment_open:
+                continue
+            if seg_page is None:
+                seg_page = pg
+            content.append(val)
+
+    close()
+    return segments, warnings
+
+
+def parse_mark_scheme_syllref(
+    pdf_path: str, start_page: int, end_page: int, *, dry_run: bool = False,
+) -> list[dict]:
+    """Parse Integrated_Science's Syll.-Ref tabular layout -- see the module
+    note above _RE_SYLLREF_QUESTION for why this needs its own tokenizer/
+    segment-builder rather than reusing Information_Technology's tabular
+    parser. Shares point-splitting and row assembly (_tab_segments_to_rows)
+    with parse_mark_scheme_tabular unchanged.
+    """
+    if not _FITZ_AVAILABLE:
+        sys.exit("ERROR: PyMuPDF not installed. Run: pip install pymupdf")
+
+    tokens = _syllref_tokenize(pdf_path, start_page, end_page)
+    segments, warnings = _syllref_build_segments(tokens)
+    return _tab_segments_to_rows(segments, warnings, dry_run=dry_run)
 
 
 # ── Resolve objective_ids ────────────────────────────────────────────────────
@@ -1764,8 +2018,17 @@ def fill_objective_ids(rows: list[dict], db: sqlite3.Connection, subject_id: str
 
 # ── CSV writer ───────────────────────────────────────────────────────────────
 def write_csv(rows: list[dict], output_path: Path) -> None:
+    """utf-8-sig (BOM-prefixed UTF-8): these review CSVs are meant to be
+    opened directly in Excel/Notepad for Stage 2 review, and a plain UTF-8
+    file with no BOM gets its non-ASCII bytes (accented characters, en-dashes,
+    the degree symbol) silently misread as the system codepage by both --
+    the classic 'â€"' mojibake. A BOM makes them auto-detect UTF-8 correctly.
+    Every reader of these CSVs in this module uses utf-8-sig too, which
+    strips the BOM transparently -- this is a one-way improvement, not a
+    breaking change for any existing subject's non-BOM'd CSV.
+    """
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    with open(output_path, "w", newline="", encoding="utf-8") as f:
+    with open(output_path, "w", newline="", encoding="utf-8-sig") as f:
         w = csv.DictWriter(f, fieldnames=CSV_COLUMNS)
         w.writeheader()
         w.writerows(rows)
@@ -1998,7 +2261,7 @@ def main() -> None:
         if not csv_path.exists():
             sys.exit(f"ERROR: CSV not found: {csv_path}\nRun without --remap-only first.")
 
-        with open(csv_path, newline="", encoding="utf-8") as f:
+        with open(csv_path, newline="", encoding="utf-8-sig") as f:
             reader = csv.DictReader(f)
             rows = list(reader)
             fieldnames = reader.fieldnames or []
@@ -2019,7 +2282,7 @@ def main() -> None:
         after = sum(1 for r in rows if r.get("mapped_objective_id", "").strip())
         print(f"Mapped after fix : {after} / {len(rows)}")
 
-        with open(csv_path, "w", newline="", encoding="utf-8") as f:
+        with open(csv_path, "w", newline="", encoding="utf-8-sig") as f:
             writer = csv.DictWriter(f, fieldnames=fieldnames)
             writer.writeheader()
             writer.writerows(rows)
@@ -2037,6 +2300,8 @@ def main() -> None:
 
     if layout == "tabular":
         rows = parse_mark_scheme_tabular(pdf, start_page, end_page, dry_run=args.dry_run)
+    elif layout == "syllref_table":
+        rows = parse_mark_scheme_syllref(pdf, start_page, end_page, dry_run=args.dry_run)
     else:
         rows = parse_mark_scheme(pdf, start_page, end_page, dry_run=args.dry_run)
 

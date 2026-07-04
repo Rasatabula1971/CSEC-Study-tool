@@ -73,7 +73,8 @@ def _make_db() -> sqlite3.Connection:
             point_order   INTEGER,
             point_group_id TEXT,
             mark_group_id TEXT,
-            group_max_marks INTEGER
+            group_max_marks INTEGER,
+            source_page_range TEXT
         );
     """)
     # Seed subject + section + objectives used in tests
@@ -505,6 +506,68 @@ def test_worked_solution_rows_with_doc_id_survive_a_relock():
     assert total == 2, f"expected worked-solution row + new specimen row = 2, got {total}"
 
 
+def test_second_paper_lock_does_not_delete_first_papers_rows():
+    """Regression guard for a real data-loss incident (2026-07-04): locking a
+    SECOND paper for a subject that already has a first paper locked must
+    never delete the first paper's mark_points.
+
+    Confirmed live: Principles_of_Accounts' Paper 02 was locked (127 mark_
+    points), then Paper 032 was locked with a DIFFERENT page_range -- the
+    DELETE at the time was scoped only by subject_id, matched Paper 02's
+    rows too (same subject, same objective ownership, both doc_id IS NULL),
+    and silently wiped all 127 of them. Fixed by also scoping the DELETE
+    (and stamping every inserted row) by source_page_range (m022), so two
+    different page_ranges for the same subject never collide.
+    """
+    db = _make_db()
+
+    # Lock "Paper 02" (page_range "4-13") for one objective.
+    paper02_rows = [_row(1, "(a)", 1, 1, "ECON-1.6", "Paper 02 point")]
+    eligible02, _ = partition_rows(paper02_rows)
+    lock_subject(db, eligible02, "Economics", "test.pdf", "4-13")
+    assert db.execute("SELECT COUNT(*) FROM mark_points").fetchone()[0] == 1
+
+    # Now lock "Paper 032" (page_range "15-17") for a DIFFERENT objective —
+    # simulating the same subject's second paper.
+    paper032_rows = [_row(1, "", 1, 1, "ECON-1.8", "Paper 032 point")]
+    eligible032, _ = partition_rows(paper032_rows)
+    lock_subject(db, eligible032, "Economics", "test.pdf", "15-17")
+
+    total = db.execute("SELECT COUNT(*) FROM mark_points").fetchone()[0]
+    assert total == 2, (
+        f"Expected 2 rows (Paper 02's 1 + Paper 032's 1), got {total} -- "
+        "Paper 02's row(s) were wrongly deleted by the Paper 032 lock."
+    )
+
+    paper02_survivor = db.execute(
+        "SELECT * FROM mark_points WHERE point_text = 'Paper 02 point'"
+    ).fetchone()
+    assert paper02_survivor is not None, "Paper 02's row was deleted by the Paper 032 lock"
+
+    # Both mark_scheme_locks rows must independently survive too (composite
+    # primary key subject_id + page_range, not subject_id alone).
+    lock_rows = db.execute(
+        "SELECT page_range, row_count FROM mark_scheme_locks WHERE subject_id = 'Economics' "
+        "ORDER BY page_range"
+    ).fetchall()
+    assert [tuple(r) for r in lock_rows] == [("15-17", 1), ("4-13", 1)], (
+        f"Expected one mark_scheme_locks row per paper, got {lock_rows}"
+    )
+
+    # Re-locking Paper 02 again (e.g. a content correction) must still only
+    # ever touch Paper 02's own rows, leaving Paper 032 untouched.
+    paper02_rows_v2 = [_row(1, "(a)", 1, 1, "ECON-1.6", "Paper 02 point, corrected")]
+    eligible02_v2, _ = partition_rows(paper02_rows_v2)
+    lock_subject(db, eligible02_v2, "Economics", "test.pdf", "4-13")
+
+    total_after = db.execute("SELECT COUNT(*) FROM mark_points").fetchone()[0]
+    assert total_after == 2, f"Expected 2 rows after re-locking Paper 02, got {total_after}"
+    paper032_survivor = db.execute(
+        "SELECT * FROM mark_points WHERE point_text = 'Paper 032 point'"
+    ).fetchone()
+    assert paper032_survivor is not None, "Paper 032's row was deleted by re-locking Paper 02"
+
+
 # ── stem-suffix regression guard ──────────────────────────────────────────────
 
 def test_question_ids_normalised_to_stem_after_lock_and_migration():
@@ -544,6 +607,14 @@ def test_question_ids_normalised_to_stem_after_lock_and_migration():
         "('ECON-1.8', 'ECON-S1', 'Economics', '1.8', 'Comparative advantage', NULL, NULL, NULL, 0)"
     )
     db.commit()
+
+    # lock_subject relies on mark_points.source_page_range (m022) existing --
+    # schema.sql alone doesn't define it (it's migration-only), and real
+    # usage (main()) always migrates before ever calling lock_subject. Table
+    # is empty at this point, so this has no effect on the Part A assertions
+    # below -- it only makes the column available for lock_subject's own
+    # DELETE/INSERT to reference.
+    app_module.apply_runtime_migrations(db)
 
     rows = [
         _row(1, "(a)(i)", 1, 1, "ECON-1.6", "First mark point"),

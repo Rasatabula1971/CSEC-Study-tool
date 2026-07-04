@@ -220,6 +220,125 @@ def test_A_weighted_scoring_uses_marks_value(db):
     assert score["missed_points"] == ["m2"]
 
 
+def test_compute_score_economics_shaped_regression_unchanged_by_grouping():
+    """MOST IMPORTANT test in the mark-point-grouping change: an Economics-
+    shaped fixture (multiple mark_points rows, mark_group_id absent on
+    every one -- the real live state of all 552 locked Economics rows)
+    must score IDENTICALLY to the pre-grouping flat-sum behaviour. This
+    protects live Economics grading -- Economics is never re-locked or
+    re-extracted by the grouping feature, but compute_score() itself is
+    shared code, so this is the regression guard that matters."""
+    grading = {"points": [
+        {"mark_point_id": "e1", "awarded": True},
+        {"mark_point_id": "e2", "awarded": True},
+        {"mark_point_id": "e3", "awarded": False},
+        {"mark_point_id": "e4", "awarded": True},
+        {"mark_point_id": "e5", "awarded": False},
+    ]}
+    # No mark_group_id / group_max_marks keys at all -- exactly how
+    # fetch_mark_points() built these dicts before m021 existed, and
+    # exactly the shape a pre-migration or hand-built caller still uses.
+    mark_points_db = [
+        {"mark_point_id": "e1", "marks_value": 1},
+        {"mark_point_id": "e2", "marks_value": 2},
+        {"mark_point_id": "e3", "marks_value": 1},
+        {"mark_point_id": "e4", "marks_value": 3},
+        {"mark_point_id": "e5", "marks_value": 2},
+    ]
+    score = grade.compute_score(grading, mark_points_db)
+    # Hand-computed flat sum: awarded = 1+2+3=6, total = 1+2+1+3+2=9
+    assert score["awarded"] == 6
+    assert score["total"] == 9
+    assert score["score_pct"] == round(100 * 6 / 9)
+    assert score["missed_points"] == ["e3", "e5"]
+
+    # Identical result whether mark_group_id keys are present-but-None
+    # (the shape fetch_mark_points() now produces after m021 for legacy
+    # rows) or absent entirely.
+    mark_points_db_explicit_none = [
+        {**mp, "mark_group_id": None, "group_max_marks": None} for mp in mark_points_db
+    ]
+    score2 = grade.compute_score(grading, mark_points_db_explicit_none)
+    assert score2 == score
+
+
+def test_compute_score_caps_grouped_points_at_group_max_marks():
+    """Reproduces Q4(c)(i)'s real confirmed shape (Principles_of_Business
+    Paper 02): a bundled question with 4 distinct mark-cap groups (4, 1, 1,
+    2 marks respectively -- verified against the live extracted CSV, NOT
+    the 3-group approximation; the two 1-mark "any correct example"
+    citations are separately-capped groups, each with its own real "(1
+    mark)" statement in the source, not one merged 2-mark group).
+
+    A student who matches ALL SIX rows in the 4-cap group must be capped
+    at 4, not summed to 6, while still getting full, uncapped credit for
+    the 1-mark and 2-cap groups."""
+    GROUP_4 = "4-qb4(c)(i)-g1"   # distinguishing-contracts prose, cap 4, 6 candidate 1-mark points
+    GROUP_1A = "4-qb4(c)(i)-g2"  # "any correct example of a simple contract", cap 1
+    GROUP_1B = "4-qb4(c)(i)-g3"  # "any correct example of a specialty contract", cap 1
+    GROUP_2 = "4-qb4(c)(i)-g4"   # termination methods, cap 2, 4 candidate 1-mark points
+
+    mark_points_db = (
+        [{"mark_point_id": f"g4-{i}", "marks_value": 1, "mark_group_id": GROUP_4, "group_max_marks": 4}
+         for i in range(6)]
+        + [{"mark_point_id": "g1a-1", "marks_value": 1, "mark_group_id": GROUP_1A, "group_max_marks": 1},
+           {"mark_point_id": "g1a-2", "marks_value": 1, "mark_group_id": GROUP_1A, "group_max_marks": 1},
+           {"mark_point_id": "g1a-3", "marks_value": 1, "mark_group_id": GROUP_1A, "group_max_marks": 1}]
+        + [{"mark_point_id": "g1b-1", "marks_value": 1, "mark_group_id": GROUP_1B, "group_max_marks": 1},
+           {"mark_point_id": "g1b-2", "marks_value": 1, "mark_group_id": GROUP_1B, "group_max_marks": 1}]
+        + [{"mark_point_id": f"g2-{i}", "marks_value": 1, "mark_group_id": GROUP_2, "group_max_marks": 2}
+           for i in range(4)]
+    )
+
+    # Student: ALL 6 of the 4-cap group awarded (would sum to 6 uncapped);
+    # 1 of 3 in the first 1-cap group; 0 of 2 in the second 1-cap group;
+    # 3 of 4 in the 2-cap group (would sum to 3 uncapped).
+    grading = {"points": (
+        [{"mark_point_id": f"g4-{i}", "awarded": True} for i in range(6)]
+        + [{"mark_point_id": "g1a-1", "awarded": True},
+           {"mark_point_id": "g1a-2", "awarded": False},
+           {"mark_point_id": "g1a-3", "awarded": False}]
+        + [{"mark_point_id": "g1b-1", "awarded": False},
+           {"mark_point_id": "g1b-2", "awarded": False}]
+        + [{"mark_point_id": "g2-0", "awarded": True},
+           {"mark_point_id": "g2-1", "awarded": True},
+           {"mark_point_id": "g2-2", "awarded": True},
+           {"mark_point_id": "g2-3", "awarded": False}]
+    )}
+
+    score = grade.compute_score(grading, mark_points_db)
+
+    # total: capped groups sum to 4 + 1 + 1 + 2 = 8 (never inflated by the
+    # extra candidate rows in the 4-cap and 2-cap groups).
+    assert score["total"] == 8
+    # awarded: group 4-cap capped at 4 (not 6); group 1a earns its 1 (not
+    # further capped since only 1 of 3 was awarded); group 1b earns 0;
+    # group 2-cap capped at 2 (not 3, since 3 were awarded against a cap of 2).
+    assert score["awarded"] == 4 + 1 + 0 + 2
+    assert score["score_pct"] == round(100 * 7 / 8)
+
+
+def test_compute_score_ungrouped_and_grouped_rows_coexist():
+    """A mix of ungrouped (legacy Economics-shaped, mark_group_id=None) and
+    grouped rows in the SAME call must score each independently -- grouping
+    one question's rows must never leak into another's."""
+    grading = {"points": [
+        {"mark_point_id": "legacy-1", "awarded": True},
+        {"mark_point_id": "grp-1", "awarded": True},
+        {"mark_point_id": "grp-2", "awarded": True},
+    ]}
+    mark_points_db = [
+        {"mark_point_id": "legacy-1", "marks_value": 3},
+        {"mark_point_id": "grp-1", "marks_value": 1, "mark_group_id": "g", "group_max_marks": 1},
+        {"mark_point_id": "grp-2", "marks_value": 1, "mark_group_id": "g", "group_max_marks": 1},
+    ]
+    score = grade.compute_score(grading, mark_points_db)
+    # legacy-1 (own group, uncapped) = 3; grp-1+grp-2 share cap 1, both
+    # awarded (2 raw) capped to 1 -> total 3 + 1 = 4.
+    assert score["total"] == 4
+    assert score["awarded"] == 4
+
+
 def test_B_evidence_too_thin_is_downgraded(db):
     """An awarded point with under-20-char evidence is auto-downgraded to missed."""
     _seed_mark_point(db, "mpB", "qB")

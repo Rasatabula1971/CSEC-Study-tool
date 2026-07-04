@@ -54,7 +54,9 @@ CREATE TABLE IF NOT EXISTS mark_points (
     point_text    TEXT NOT NULL,
     marks_value   INTEGER NOT NULL DEFAULT 1,
     point_order   INTEGER,
-    point_group_id TEXT
+    point_group_id TEXT,   -- multi-objective fanout dedup key (m020) -- distinct from mark_group_id below
+    mark_group_id TEXT,    -- "any N of M items, X marks" scoring-cap group key (m021)
+    group_max_marks INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS study_sessions (

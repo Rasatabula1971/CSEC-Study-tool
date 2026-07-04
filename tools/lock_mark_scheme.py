@@ -286,16 +286,17 @@ def lock_subject(db: sqlite3.Connection, eligible: list,
 
     db.execute("""
         CREATE TABLE IF NOT EXISTS mark_scheme_locks (
-            subject_id  TEXT PRIMARY KEY REFERENCES subjects(subject_id),
-            source_pdf  TEXT NOT NULL,
+            subject_id  TEXT NOT NULL REFERENCES subjects(subject_id),
             page_range  TEXT NOT NULL,
+            source_pdf  TEXT NOT NULL,
             locked_at   TEXT DEFAULT (datetime('now')),
-            row_count   INTEGER NOT NULL
+            row_count   INTEGER NOT NULL,
+            PRIMARY KEY (subject_id, page_range)
         )
     """)
 
-    # Atomic delete-then-reinsert: wipe this subject's PREVIOUSLY LOCKED rows
-    # before writing the new batch.  A formula change between lock runs would
+    # Atomic delete-then-reinsert: wipe THIS PAPER's previously locked rows
+    # before writing the new batch. A formula change between lock runs would
     # otherwise leave stale rows with the old mark_point_id format alongside
     # the new ones (INSERT OR REPLACE only replaces on exact PK match).
     #
@@ -306,19 +307,23 @@ def lock_subject(db: sqlite3.Connection, eligible: list,
     # also carry a SEPARATE, unrelated mark_points population from
     # ingest_solutions.py's worked-solutions answer bank -- those rows always
     # carry a real doc_id (e.g. 'sol-fa67a890f043') tying them to an ingested
-    # PDF. The original unscoped DELETE matched on objective ownership alone,
-    # which does not distinguish the two pipelines: a lock run against a
-    # subject with both populations silently deleted the entire worked-
-    # solutions answer bank on its very first run. The doc_id IS NULL guard
-    # makes this DELETE reach only rows this function itself could have
-    # written, never another pipeline's data, regardless of which subject.
+    # PDF. An earlier unscoped-by-paper version of this DELETE caused a real
+    # data-loss incident: locking Principles_of_Accounts' Paper 032 silently
+    # deleted Paper 02's already-locked 127 mark_points, because the DELETE
+    # matched on subject-wide objective ownership alone with no way to tell
+    # "this paper's rows" apart from "that paper's rows" for the same
+    # subject. ALSO scoping by source_page_range (m022) -- stamped on every
+    # row this function inserts -- fixes that: only the CURRENT paper's rows
+    # are removed, and a different paper's rows for the same subject are
+    # never touched, regardless of lock order.
     db.execute("""
         DELETE FROM mark_points
         WHERE doc_id IS NULL
+          AND source_page_range = ?
           AND objective_id IN (
             SELECT objective_id FROM objectives WHERE subject_id = ?
         )
-    """, (subject,))
+    """, (page_range, subject))
 
     written = 0
     for r in eligible:
@@ -350,16 +355,16 @@ def lock_subject(db: sqlite3.Connection, eligible: list,
                 INSERT OR REPLACE INTO mark_points
                     (mark_point_id, objective_id, question_id, doc_id,
                      point_text, marks_value, point_order, point_group_id,
-                     mark_group_id, group_max_marks)
-                VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?)
-            """, (mpid, obj_id, qid, text, mv, po, pgid, mgid, gmm))
+                     mark_group_id, group_max_marks, source_page_range)
+                VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)
+            """, (mpid, obj_id, qid, text, mv, po, pgid, mgid, gmm, page_range))
             written += 1
 
     db.execute("""
         INSERT OR REPLACE INTO mark_scheme_locks
-            (subject_id, source_pdf, page_range, locked_at, row_count)
+            (subject_id, page_range, source_pdf, locked_at, row_count)
         VALUES (?, ?, ?, datetime('now'), ?)
-    """, (subject, source_pdf or "", page_range, written))
+    """, (subject, page_range, source_pdf or "", written))
 
     db.commit()
     return written
@@ -405,7 +410,13 @@ def main() -> None:
     if not csv_path.exists():
         sys.exit(f"ERROR: CSV not found: {csv_path}\nRun extract_mark_scheme.py first.")
 
-    with open(csv_path, newline="", encoding="utf-8") as f:
+    # utf-8-sig: strips a leading BOM if the CSV has one (Excel writes/expects
+    # a BOM to auto-detect UTF-8; without utf-8-sig a BOM'd file's first
+    # header, "question_num", would silently become "﻿question_num" and
+    # break every DictReader lookup on that column). Behaves identically to
+    # plain utf-8 for a non-BOM'd file, so this is safe for every existing
+    # subject's CSV too.
+    with open(csv_path, newline="", encoding="utf-8-sig") as f:
         reader = csv.DictReader(f)
         rows = list(reader)
 

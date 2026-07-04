@@ -1155,7 +1155,7 @@ stages listed here.
 | MS-2 | Stage 2 — Economics manual verify | ✅ Complete |
 | MS-3 | Stage 3 — Economics lock + mark_points insert | ✅ Complete |
 | MS-4 | Stage 4 — quiz picker + grader wire-up (Economics first) | ✅ Complete |
-| MS-5 | Stage 5 — rollout to remaining 6 subjects | ⬜ Not started |
+| MS-5 | Stage 5 — rollout to remaining 6 subjects | 🔶 In progress |
 | MS-6 | Stage 6 — Subject Reports fallback (deferred) | ⬜ Not started |
 
 **MS-0 flag:** checked whether the Stage 0 backfill actually ran for Economics —
@@ -1166,12 +1166,192 @@ for Economics past-paper chunks regardless (70/191 non-NULL), but that appears
 to come from another ingestion path, not a confirmed Stage 0 pass. Left as Not
 started rather than marked complete on assumption.
 
+**MS-5 note (2026-07-03) — Integrated_Science Stage 1 (extract) complete.**
+Mark scheme is at pages 163-174 of `csec-integrated-science-syllabus_
+effectiveforexamsfrom2027.pdf` (Q1-6, 2025 specimen). A dedicated
+`parse_mark_scheme_syllref()` tabular parser was added to `tools/
+extract_mark_scheme.py` (`"layout": "syllref_table"`) after a first pass
+(no layout set, fell through to the prose parser) silently dropped several
+real sub-parts — see `MARK_SCHEME_BUILD_PLAN.md`'s Integrated_Science section
+for the full failure-mode writeup. Re-extraction: 45 real sub-parts / 122
+CSV rows, every question's marks total verified against the PDF's own
+"Total" line, zero `[REVIEW NEEDED]`/excluded/artifact rows, 114/122 rows
+mapped via real Syll. Ref codes (the remaining 8 were a cross-edition
+numbering reference to the old code `2.1.9` — resolved via Ricky's
+confirmation to `INTSCI-2.5.1`, documented in `KNOWN_CONTENT_GAPS.md`).
+
+**Stage 2 (verify) + Stage 3 (lock) complete (2026-07-04).** Ricky reviewed
+the 122-row CSV directly (not the Excel export — Excel round-tripping a non-
+BOM'd UTF-8 CSV corrupted the display of accented/special characters; fixed
+by adding a UTF-8 BOM and switching every CSV read/write in `extract_mark_
+scheme.py`/`lock_mark_scheme.py`/`export_mark_scheme_review.py` to
+`utf-8-sig`, which is backward-compatible with every other subject's non-
+BOM'd CSV). 108 of 122 rows verified and eligible; 14 stayed
+`needs_manual_entry=1` after a structural pass identified genuine tiered/
+mutually-exclusive scoring (e.g. "any ONE of the following", "7-9 points OR
+4-6 points") that the current flat boolean `GRADING_SCHEMA` can't express
+correctly yet — a real instance of the documented "tiered exclusivity"
+limitation, not a review shortcut. `tools/lock_mark_scheme.py --subject
+Integrated_Science --paper paper_02` locked **108 mark_points, 23 distinct
+objectives** (`mark_scheme_locks` row recorded, page_range 163-174). This is
+in addition to — not overlapping with — 1,282 pre-existing `Integrated_
+Science` mark_points from an earlier, separate ingestion pass
+(`source_type='past_paper'`, chunk-based IDs); the lock's DELETE-then-insert
+is correctly scoped to just this pipeline's own `-qb`-pattern rows, confirmed
+by row count before/after.
+
+**Stage 4 (wire) complete (2026-07-04).** Real, page-cited question text
+extracted from the specimen's own question paper (pages 142-162 of the
+syllabus PDF — page 141 excluded, its numbered instructions "1."-"7." reuse
+the same bare-number pattern the question-opener regex looks for) via
+`tools/ingest_intsci_specimen_questions.py`, mirroring IT's stem-extraction
+pattern (native digital text, no OCR needed). All 42 distinct question_ids
+matched on the first pass except one: the mark scheme mislabels a Q4 sub-
+part `(iii)` when the real paper only has `(i)`/`(ii)` — confirmed a genuine
+source-PDF typo (exact content match under the "wrong" label, same class of
+issue as Economics' qb6(d) mislabel) and mapped via a targeted key override
+rather than renaming the already-locked `mark_points` row. New
+`tools/export_stems_review.py` produces a properly-formatted Excel companion
+(wrapped `stem_text` column, real row heights) for comfortable Stage 2
+reading — the CSV stays authoritative; edits made in the Excel copy get
+synced back before locking. `tools/lock_intsci_specimen_stems.py --dry-run`
+then live: **42 stem chunks inserted, 0 with page=NULL**, and the exact
+`/api/questions/{subject_id}` quiz-picker query now returns **42 gradeable
+Integrated_Science questions** — confirmed live against the database, not
+assumed from the insert count.
+
+Stages 1-4 are now all complete for Integrated_Science's Paper 02 2025
+Specimen: 108 mark_points across 23 objectives, all with real, page-cited
+stems, live in the quiz picker. 14 rows remain deliberately unlocked
+(genuine tiered/mutually-exclusive scoring the grading schema can't express
+yet — see the Stage 3 note above).
+
 **MS-3 note:** 316 rows reviewed, 224 eligible, 529 mark_points locked.
 
 **MS-4 note:** 24 real, page-tagged stems (pages 73-84) locked via
 lock_econ_specimen_stems.py, replacing the fabricated page=NULL stems from
 ingest_econ_specimen_stems.py. Joined to 537 locked mark_points. Question
 6(d) has no answer key in the source PDF and is intentionally not stemmed.
+
+**MS-4 follow-up (2026-07-03) — second Economics specimen wired + full Q&A
+audit:** a second, distinct embedded specimen paper in the same syllabus PDF
+(the 2005 specimen, question_block_id 8-15, pages 107-111 for stems / 117-126
+for its mark scheme — see MARK_SCHEME_BUILD_PLAN.md's Economics section) was
+extracted and locked via `tools/ingest_econ_2005_specimen_questions.py` +
+`tools/lock_econ_2005_specimen_stems.py`: 25 more question_ids now live,
+bringing Economics to **49 gradeable quiz-picker questions**. One question_id
+(`ECON-qb15(i)`) was found to be genuinely contaminated (content from the
+unrelated Paper 03/2 booklet, not real 2005-specimen content) and its
+mark_points rows were removed rather than ever wired to a stem.
+
+A full manual audit of all 49 questions (every stem cross-checked against the
+literal source PDF, every mark_points row cross-checked against its stem)
+found and fixed two defect classes pre-dating this session's work: (1) six
+stems (`ECON-qb1(b)(i)`, `ECON-qb1(c)(i)`, `ECON-qb2(a)(i)`, `ECON-qb2(d)(i)`,
+`ECON-qb3(a)(i)`, `ECON-qb5(a)(i)`) were missing a second roman sub-part their
+mark_points already graded — fixed by appending the missing real question
+text; (2) zero of Economics' mark_points had `mark_group_id`/`group_max_marks`
+set (the grouping mechanism built for Principles_of_Business's "any N of M"
+pattern, see the POB Paper 02 note's "Award-capping" cross-reference below,
+was never applied to Economics), so ~15
+question_ids' list-style or tiered-definition answers had no scoring cap —
+fixed by grouping 111 rows across 15 question_ids with hand-checked caps,
+verified zero overshoot afterward using the same dedup order grading
+actually uses. Full detail in MARK_SCHEME_BUILD_PLAN.md's Economics section.
+
+Still open for Economics: question_block_id 7 (21 question_ids, Section B
+essay block whose source pages mix unrelated Paper 03/2 boilerplate with the
+2005 specimen's question-only pages — genuinely ambiguous, needs its own
+investigation) and the 8 `needs_manual_entry` bundled rows.
+
+**MS-5 note (2026-07-03) — Principles_of_Accounts Paper 02 2017 Specimen: ALL
+FOUR GATES COMPLETE.** Mark scheme source is a dedicated 19-page bundle PDF
+(like IT's, not embedded in the syllabus); the question-paper text for
+stems came from a SEPARATE "Specimen Papers" bundle. Stage 1: Paper 02 (Q1-5,
+pages 4-13) extracted cleanly — 127 rows, 0 `[REVIEW NEEDED]`, 0 page gaps,
+0 collisions, per-question marks totals verified exact (20/20/20/20/20). No
+S.O. codes present (content-based mapping fallback, same as POB) — 112/127
+mapped automatically, 15 assigned candidate mappings (`POA-11.1`, `POA-9.1`)
+that Ricky confirmed in Stage 2. Stage 2: all 127 rows verified against the
+source PDF; `needs_manual_entry` cleared to 0 on all 127 (none show
+Integrated_Science's tiered/mutually-exclusive scoring shape). Stage 3:
+`tools/lock_mark_scheme.py --subject Principles_of_Accounts --paper
+paper_02` locked **127 mark_points across 19 objectives** (31 pre-existing,
+unrelated mark_points confirmed untouched). Stage 4: `tools/
+ingest_poa_specimen_questions.py` (new) extracted real, page-cited question
+text from the Specimen Papers bundle (pages 19-35) — fixed one genuine
+defect first (a scenario setup for a later part bleeding into the preceding
+part's stem, 3 instances) — then `tools/lock_poa_specimen_stems.py` (new)
+inserted **20 stem chunks, 0 with page=NULL**: independently confirmed
+**20 gradeable Principles_of_Accounts questions** live in the quiz picker,
+127 mark_points total across them (exact match to Stage 3). One page (16 of
+the Mark Schemes bundle) is ambiguous between Paper 02 and Paper 032 and was
+deliberately excluded — see `KNOWN_CONTENT_GAPS.md`. Paper 032 (items 1-10)
+not yet extracted, deferred per the standard priority order. Full detail in
+`MARK_SCHEME_BUILD_PLAN.md`'s "Principles_of_Accounts" section.
+
+**MS-5 follow-up (2026-07-04) — Paper 032 locked + a real data-loss bug found
+and fixed.** Page 16's ambiguity resolved: cross-checked word-for-word
+against the real Paper 032 question paper (Specimen Papers bundle, pages
+42-49) and confirmed it genuinely belongs to Paper 032 (items 6-8), not
+Paper 02 — a CXC production mislabel, same class as the Economics `qb6(d)`
+defect. `tools/extract_poa_paper032.py` (new) extracted Paper 032's Key
+(pages 15-17, contiguous, 10 items, 40 marks total, cross-referenced
+against the real question paper for marks since the Key itself states
+none) — 3 items (7, 9, 10) came back with no matching objective and were
+excluded (`excluded_reason='no_matching_objective'`); the other 7 locked to
+**36 mark_points**. **Locking Paper 032 exposed a real bug**:
+`lock_mark_scheme.py`'s DELETE was scoped only by subject, not by paper, so
+it silently deleted Paper 02's already-locked 127 mark_points, and
+`mark_scheme_locks`'s subject-only primary key meant the Paper 032 lock
+also overwrote the audit record of Paper 02 ever being locked. Fixed via
+`mark_points.source_page_range` (stamped per row, migration m022) +
+composite `(subject_id, page_range)` key on `mark_scheme_locks` (m023);
+Paper 02's 127 rows restored from the pre-incident `@backup_first` backup
+and re-stamped. Independently verified: **163 total mark_points** (127 +
+36), both papers' `mark_scheme_locks` rows present, all 20 Paper 02
+questions still gradeable, unchanged. Regression-pinned by
+`tests/test_lock_mark_scheme.py::test_second_paper_lock_does_not_delete_
+first_papers_rows`. Full detail in `MARK_SCHEME_BUILD_PLAN.md`'s Stage 3
+"Lock script robustness requirements (c)".
+
+**Paper 032 stems wired (2026-07-04) — all four gates now complete for
+BOTH Principles_of_Accounts papers.** `tools/ingest_poa_paper032_questions.py`
+(new) built real, page-cited stems (pages 43-48 of the Specimen Papers
+bundle) for the 7 items with a locked mark_points row (items 1-6, 8 — items
+7/9/10 excluded, no matching objective). Each stem repeats the shared
+case-study context (Thomas Timberland's restaurant) it needs to be
+self-contained, same discipline as every other subject's multi-part
+questions in this pipeline. One wording adjustment: item 6's source text
+says "Using the table on page 7" (a blank template page in the original
+exam booklet with no equivalent here) — reworded to "the table below"
+since the transactions data is already included in the stem; no gradeable
+content changed. `tools/lock_poa_paper032_stems.py` (new, own specimen
+`documents` row distinct from Paper 02's — same PDF, different paper,
+mirrors Economics' two-specimen pattern) inserted **7 stem chunks, 0 with
+page=NULL**. Independently verified: **27 total gradeable Principles_of_
+Accounts questions** (20 Paper 02 + 7 Paper 032), 163 mark_points across
+them (127 + 36, exact match). Also fixed in passing: Paper 02's specimen
+`documents` row had `paper`/`year` NULL since its original lock (a
+pre-existing gap predating this session, confirmed via the incident
+backup — cosmetic only, never affected grading); backfilled to `Specimen
+Paper 02`/2017. Suite: 749 passed, 1 skipped.
+
+**POB Paper 02 note:** Extraction complete (182 rows, Questions 1-5). Stage 2
+review complete — 182/182 `verified=1`, zero classification orphans (68
+ready-for-lock / 10 artifact / 0 excluded / 108 manual-entry, 4 of which also
+carry artifact=1). Objective mapping: POB's mark scheme has no S.O. codes at
+all, so mapping used a new content-based fallback in `fill_objective_ids()`
+(reuses `backend/ingest.py`'s `best_objective()`/`load_objectives()` two-pass
+keyword matcher, matched against `raw_excerpt`) plus manual review — 168 of
+172 eligible rows mapped; the remaining 4 (Question 3(a)(i), market
+structures) are a genuine content gap logged in `KNOWN_CONTENT_GAPS.md`, not
+an unresolved mapping defect. Lock (Stage 3) NOT yet run — a dry-run has not
+been re-verified since mapping coverage reached 168/172. Paper 032 (pages
+130-137) not yet started. See `MARK_SCHEME_BUILD_PLAN.md`'s "Principles_of_
+Business" per-subject section and its new "Confirmed extraction failure
+modes (found during POB Paper 02)" / "Award-capping (mark_group_id /
+group_max_marks)" sections for the full build detail.
 
 ---
 

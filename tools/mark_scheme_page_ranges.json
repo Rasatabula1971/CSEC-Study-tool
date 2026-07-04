@@ -19,12 +19,17 @@
     "pages": [null, null]
   },
   "Principles_of_Accounts": {
-    "pdf": null,
-    "pages": [null, null]
+    "pdf": "D:\\GPT Folder CSEC\\Organized_CSEC_2027\\POA\\Mark Schemes\\Official CXC Principles of Accounts Mark Schemes and Keys from Syllabus Bundle.pdf",
+    "paper_02": {"pages": [4, 13], "format": "question_lettered_parts"},
+    "paper_032": {"pages": [15, 17], "format": "flat_numbered_items"},
+    "source": "syllabus_embedded",
+    "note": "19-page bundle (like IT's). Page 1 = title, page 2 = Paper 01 MCQ answer key (out of scope), page 3 = Paper 02 cover, pages 4-13 = Paper 02 Key and Mark Scheme Q1-5 (clean, contiguous, no S.O. codes -- same content-based-mapping fallback as POB, both papers). Page 14 = Paper 032 cover, pages 15-17 = Paper 032 Key items 1-10 (CONFIRMED contiguous -- see below), page 18 = Paper 032 Mark Scheme (profile grid) cover, page 19 = profile grid table (K/A/I columns, no per-item text -- not extracted). RESOLVED (2026-07-04): page 16's header/doc-code reads '01239020/KMS/SPEC 2017' (Paper 02's own code) but its content -- bare items '6.'/'7.'/'8.' (Cash Book, an expense example, a Trading and P&L account) -- was cross-checked word-for-word against the real Paper 032 question paper (Specimen Papers bundle, pages 42-49) and matches exactly (same figures, same transactions, same expense list). Confirmed a genuine CXC production mislabel on that one page (same class as the Economics qb6(d) / Integrated_Science Q4 defects), NOT a Paper 02 continuation. Paper 032's Key carries NO per-item mark values at all (unlike Paper 02's Key) -- extracted via tools/extract_poa_paper032.py, which cross-references the real question paper's marks by item number; see KNOWN_CONTENT_GAPS.md for the three items (7, 9, 10) that came back unmapped."
   },
   "Integrated_Science": {
-    "pdf": null,
-    "pages": [null, null]
+    "pdf": "E:\\CSEC_AI_STUDY_PARTNER\\03_KNOWLEDGE_BASE\\Integrated_Science\\00_SYLLABUS\\csec-integrated-science-syllabus_effectiveforexamsfrom2027.pdf",
+    "paper_02": {"pages": [163, 174], "stem_pages": [141, 162], "format": "question_lettered_parts", "layout": "syllref_table"},
+    "source": "syllabus_embedded",
+    "note": "locate_mark_scheme_pages.py's naive first-hit scan (pages 88-111) is SBA investigative-project marking CRITERIA, not a Paper 02 exam mark scheme -- confirmed a distinct, genuine 'Key and Mark Scheme' (Q1-Q6, 2025 specimen) at pages 163-174, with its matching question paper at pages 141-162. Paper 032 (pages 176-190) exists too but is the alternative-to-SBA practical paper -- likely out of scope, same as IT/POB's Paper 032 exclusion, pending confirmation."
   },
   "Information_Technology": {
     "pdf": "D:\\GPT Folder CSEC\\Organized_CSEC_2027\\Information Technology\\Mark Schemes\\Official CXC Information Technology Mark Schemes and Keys from Syllabus Bundle.pdf",
