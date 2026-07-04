@@ -49,6 +49,59 @@ judged exam-relevant enough to need coverage despite the mapping gap.
 
 ---
 
+## Integrated_Science
+
+### Paper 02 (2025 Specimen, pages 163-174) — Question 4(a), Syll. Ref "2.1.9"
+
+**Question 4(a)(i)/(a)(ii)/(a)(iii) — heat/temperature/methods of heat transfer
+(8 rows, 8 marks total across the three sub-parts)**
+- (a)(i): "Heat is a form of energy" / "Temperature measures how hot an
+  object is" (2 marks)
+- (a)(ii): "Convection" / "Conduction" / "Radiation" (3 marks)
+- (a)(iii): the sea-breeze convection explanation (3 marks)
+
+**Status:** the specimen's own "Syll. Ref." column tags all three sub-parts
+`2.1.9`. The currently-locked syllabus (2027-effective, `csec-integrated-
+science-syllabus_effectiveforexamsfrom2027.pdf`) has only 4 objectives under
+module 2 topic 1 (`INTSCI-2.1.1`-`INTSCI-2.1.4`, all energy-conversion/
+respiration-adjacent, none about heat transfer) — `2.1.9` does not exist in
+the current numbering. This is the same cross-edition-numbering pattern
+documented for Economics' Stage 1 (S.O. codes referencing a pre-restructuring
+syllabus edition), not a mapping-pass failure: the 2025 specimen was very
+likely built against an older draft/edition of the syllabus whose module 2
+topic 1 bundled heat transfer alongside energy, before the current edition
+split it out.
+
+**Status: RESOLVED (2026-07-03).** `INTSCI-2.5.1` — "Examine the application
+of the methods of heat transfer" — was confirmed by Ricky as an exact
+topical match for all three sub-parts (heat vs. temperature, convection/
+conduction/radiation, the sea-breeze application) and assigned to all 8 rows
+in `Integrated_Science_paper_02_mark_scheme_review.csv` (`so_codes=2.1.9`).
+`INTSCI-2.5.2`-`2.5.4` (thermostats, thermometers, temperature regulation in
+humans) are the other objectives in that same topic 5 cluster, reinforcing
+that "methods of heat transfer" content was moved from topic 2.1 to topic
+2.5 in a syllabus restructuring between the specimen's edition and the
+currently-locked one. 5 of the 8 rows are eligible for Stage 3 lock; the
+other 3 (Q4(a)(iii), the sea-breeze explanation) remain `needs_manual_entry=1`
+pending a decision on whether its 3-way clause split is faithful to the
+source's holistic "3 marks full/2 partial/1 limited" scoring (see the Stage 2
+review note in `MARK_SCHEME_BUILD_PLAN.md`'s Integrated_Science section).
+
+**Extraction note:** a first extraction pass (before this session) used the
+default prose parser and silently dropped several real sub-parts entirely
+(Q1(a)(iii)/(a)(iv), Q1(b)(i)/(b)(ii), Q2(a)(i)/(a)(iii)) because this PDF's
+table layout ("Syll. Ref." column, code-after-label, "Question N" repeating
+as page furniture rather than "cont'd"-suffixed) doesn't match the prose
+parser's assumptions. A dedicated `parse_mark_scheme_syllref()` tabular
+parser was added to `tools/extract_mark_scheme.py` (config:
+`"layout": "syllref_table"`) and the CSV was fully re-extracted: all 45 real
+sub-parts across Q1-6 now present, every question's marks total verified
+against the PDF's own stated "Total" line (Q1=20, Q2=15, Q3=20, Q4=15, Q5=20,
+Q6=15 — all match), zero `[REVIEW NEEDED]` rows, zero orphans. Only the 8 rows
+above are unmapped.
+
+---
+
 ## Economics
 
 *(No gaps recorded yet — Economics' mark scheme audit predates this

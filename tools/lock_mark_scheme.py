@@ -405,7 +405,13 @@ def main() -> None:
     if not csv_path.exists():
         sys.exit(f"ERROR: CSV not found: {csv_path}\nRun extract_mark_scheme.py first.")
 
-    with open(csv_path, newline="", encoding="utf-8") as f:
+    # utf-8-sig: strips a leading BOM if the CSV has one (Excel writes/expects
+    # a BOM to auto-detect UTF-8; without utf-8-sig a BOM'd file's first
+    # header, "question_num", would silently become "﻿question_num" and
+    # break every DictReader lookup on that column). Behaves identically to
+    # plain utf-8 for a non-BOM'd file, so this is safe for every existing
+    # subject's CSV too.
+    with open(csv_path, newline="", encoding="utf-8-sig") as f:
         reader = csv.DictReader(f)
         rows = list(reader)
 

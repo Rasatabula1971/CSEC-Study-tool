@@ -830,7 +830,7 @@ class TestContentBasedObjectiveMapping(unittest.TestCase):
                 w.writeheader()
                 w.writerow(row)
 
-            with open(csv_path, newline="", encoding="utf-8") as f:
+            with open(csv_path, newline="", encoding="utf-8-sig") as f:
                 before_rows = list(csv.DictReader(f))
 
             argv = ["extract_mark_scheme.py", "--subject", "Principles_of_Business",
@@ -841,7 +841,13 @@ class TestContentBasedObjectiveMapping(unittest.TestCase):
                  patch.object(ems, "open_db", return_value=db):
                 ems.main()
 
-            with open(csv_path, newline="", encoding="utf-8") as f:
+            # extract_mark_scheme's --remap-only path now writes utf-8-sig
+            # (a BOM) so Excel/Notepad auto-detect UTF-8 instead of mis-
+            # rendering non-ASCII bytes as the system codepage -- reading it
+            # back with plain utf-8 would leave the BOM glued to the first
+            # header ("question_num" -> "﻿question_num"), breaking every
+            # column lookup below. utf-8-sig strips it transparently.
+            with open(csv_path, newline="", encoding="utf-8-sig") as f:
                 after_rows = list(csv.DictReader(f))
 
         self.assertEqual(len(before_rows), 1)
@@ -1077,15 +1083,16 @@ class TestPageRangeConfig(unittest.TestCase):
 
     def test_not_yet_located_subjects_have_null_pages(self):
         """Subjects not yet located (no top-level 'pages', no 'paper_*' keys)
-        still carry the [null, null] placeholder. Principles_of_Business and
-        Information_Technology now use the multi-paper 'paper_*' shape instead
-        of a top-level 'pages' key, so both are excluded here (covered by
-        TestResolvePaperPages)."""
+        still carry the [null, null] placeholder. Principles_of_Business,
+        Information_Technology, and Integrated_Science now use the
+        multi-paper 'paper_*' shape instead of a top-level 'pages' key, so
+        all three are excluded here (covered by TestResolvePaperPages)."""
         cfg_path = ROOT / "tools" / "mark_scheme_page_ranges.json"
         with open(cfg_path) as f:
             cfg = json.load(f)
         for subj, entry in cfg.items():
-            if subj in ("Economics", "Principles_of_Business", "Information_Technology"):
+            if subj in ("Economics", "Principles_of_Business", "Information_Technology",
+                        "Integrated_Science"):
                 continue
             self.assertEqual(
                 entry["pages"], [None, None],

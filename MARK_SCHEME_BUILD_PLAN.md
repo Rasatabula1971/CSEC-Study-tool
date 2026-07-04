@@ -840,6 +840,122 @@ were run to confirm).
 
 **Stage 4 (wire):** not started — blocked behind Stage 3.
 
+### Integrated_Science
+
+**Source:** `csec-integrated-science-syllabus_effectiveforexamsfrom2027.pdf`,
+Paper 02 2025 Specimen. `locate_mark_scheme_pages.py`'s naive first-hit scan
+(pages 88-111) found SBA investigative-project marking criteria, not a Paper
+02 exam mark scheme — the genuine "Key and Mark Scheme" (Q1-6) sits at pages
+163-174, with its matching question paper at pages 141-162. Paper 032 (pages
+176-190, the alternative-to-SBA practical paper) is out of scope, same
+reasoning as IT/POB's Paper 032 exclusion (see `KNOWN_CONTENT_GAPS.md`'s
+"Excluded Paper Sections").
+
+**Layout discovery — a new tabular shape, not IT's.** A first Stage 1 pass
+(before `"layout"` was set in `mark_scheme_page_ranges.json`) fell through to
+the default prose parser and silently dropped real content: several whole
+sub-parts never made it into the CSV at all (Q1(a)(iii)/(a)(iv),
+Q1(b)(i)/(b)(ii), Q2(a)(i)/(a)(iii)), and `so_codes` was empty on all 100
+rows because the parser only recognises `S.O: n.n` headers, while this PDF's
+"Syll. Ref." column carries bare dotted-**triple** codes (`1.2.3` =
+module.topic.objective, matching this subject's `objective_id` scheme
+directly) with no `S.O` label at all. This is the kind of defect the
+verification protocol's Rule 1 (content-level sampling against the literal
+PDF) exists to catch — confirmed by reading pages 164-174 directly against
+the CSV, not assumed.
+
+The table is genuinely different from Information_Technology's tabular
+layout (SO precedes the label; Integrated_Science's Syll. Ref code follows
+the label instead), and critically, the literal "Question N" header repeats
+on **every page** as table furniture (no "cont'd" suffix, unlike POB/IT) —
+naively treating every occurrence as a new question would silently reset
+which lettered part is open and drop any sub-part that continues onto a
+second page with no letter of its own (e.g. Q1(b)(iii) on page 165,
+Q6(b)(iii) on page 174).
+
+Fixed by a dedicated `parse_mark_scheme_syllref()` tokenizer/segment-builder
+in `tools/extract_mark_scheme.py` (config: `"layout": "syllref_table"`),
+sharing point-splitting and row-assembly (`_tab_segments_to_rows`, extracted
+from `parse_mark_scheme_tabular` for reuse) but with its own label/SO-code
+regexes and a `last_q_num`-gated `part_open` flag that only resets on a
+genuinely new question number, never a same-number repeat. Page-number
+furniture is dropped positionally (always the first line of a page, when a
+bare integer) rather than by an exact-string boilerplate list, since this
+format's furniture strings are close enough to real content words
+("Marks", "Syll.") that an aggressive blanket boilerplate list risked
+swallowing real one-word answers instead.
+
+**Extraction (re-run):** 45 real sub-parts across Q1-6 (Q1:7, Q2:7, Q3:10,
+Q4:7, Q5:7, Q6:7) → 122 CSV rows. Every question's summed `marks_value`
+(respecting `group_max_marks` caps) matches the PDF's own stated "Total"
+line exactly: Q1=20, Q2=15, Q3=20, Q4=15, Q5=20, Q6=15. Zero
+`[REVIEW NEEDED:]` rows, zero `excluded_reason` rows, zero `parser_artifact`
+rows (this format's rubric instructions are woven into prose rather than
+appearing as standalone bullet fragments, so the artifact classifier never
+fires here — expected, not a defect). Rule 3 block-boundary check: 0 of 45
+groups non-contiguous, 0 mark_point_id collisions.
+
+**Objective mapping:** 114 of 122 rows mapped via the real Syll. Ref
+triple-dot codes (not the content-keyword fallback POB needed — this
+subject's codes map directly and reliably). The remaining 8 rows
+(Q4(a)(i)/(a)(ii)/(a)(iii), Syll. Ref `2.1.9`) are a cross-edition numbering
+reference with no match in the currently-locked syllabus — documented in
+`KNOWN_CONTENT_GAPS.md` with a strong candidate (`INTSCI-2.5.1`, "methods of
+heat transfer") pending Ricky's Stage 2 confirmation. 22 distinct objectives
+have candidate coverage.
+
+**Stage 2 (verify) complete (2026-07-04).** Ricky reviewed the 122-row CSV
+directly (the Excel export round-tripped a non-BOM'd UTF-8 CSV through
+Excel and corrupted the display of special characters — fixed by adding a
+UTF-8 BOM and switching every CSV read/write in `extract_mark_scheme.py`/
+`lock_mark_scheme.py`/`export_mark_scheme_review.py` to `utf-8-sig`,
+backward-compatible with every other subject's non-BOM'd CSV). A structural
+pass (grounded in the actual source pages read during extraction) found 103
+of the 117 `needs_manual_entry=1` rows were already clean, atomic points
+that only got that flag because they came through LLM extraction, not
+because they were genuinely bundled — cleared to `needs_manual_entry=0`
+after confirmation. The other 14 stayed flagged for real reasons: 9 are
+tiered/mutually-exclusive scoring the flat boolean `GRADING_SCHEMA` can't
+express yet (e.g. Q1(a)(iv) "all structures accurate, 2 marks" vs. "more
+than two inaccurate, 1 mark" are alternatives for ONE criterion, not
+additive facts; 6(b)(iii) literally says "candidate may explain ANY ONE of
+the following"), 3 are a holistic full/partial/limited explanation
+uncertain whether a 3-way clause split is faithful, and 2 look like an
+artificial split of one continuous fact. 108 rows total ended up eligible.
+The 8 unmapped Q4 rows were resolved: Ricky confirmed `INTSCI-2.5.1` as the
+correct cross-edition target (see `KNOWN_CONTENT_GAPS.md`).
+
+**Stage 3 (lock) complete (2026-07-04).** `tools/lock_mark_scheme.py
+--subject Integrated_Science --paper paper_02` locked **108 mark_points
+across 23 distinct objectives** (`mark_scheme_locks` row recorded,
+page_range 163-174). Confirmed additive, not destructive: 1,282 pre-existing
+Integrated_Science mark_points from an earlier, unrelated ingestion pass
+(`source_type='past_paper'`, chunk-based IDs) were untouched — the lock's
+DELETE-then-insert is correctly scoped to just this pipeline's own
+`-qb`-pattern rows (verified by row count before/after). `mark_group_id`/
+`group_max_marks` (m021) already covered this subject's "any N of M" pattern
+(e.g. Q1(a)(ii) Advantages/Disadvantages, Q3(a)(i) solar pros/cons) — no new
+schema work was needed.
+
+**Stage 4 (wire) complete (2026-07-04).** `tools/ingest_intsci_specimen_
+questions.py` extracted real, page-cited question text from the specimen's
+own question paper (pages 142-162 of the same syllabus PDF — page 141
+excluded, its own numbered instructions reuse the bare-"N."-line pattern the
+question-opener regex looks for). All 42 distinct question_ids matched
+except one real source-PDF defect: the mark scheme mislabels a Q4 sub-part
+`(iii)` when the actual paper only has `(i)`/`(ii)` — confirmed a genuine
+content match under the wrong label (same class as Economics' qb6(d)
+mislabel) and resolved via a targeted key override rather than renaming the
+already-locked `mark_points` row. `tools/lock_intsci_specimen_stems.py`
+inserted **42 stem chunks, 0 with page=NULL**, and the live
+`/api/questions/{subject_id}` quiz-picker query was directly re-run to
+confirm it now returns **42 gradeable Integrated_Science questions** — not
+inferred from the insert count.
+
+**All four gates are now complete for this specimen.** 14 rows remain
+deliberately unlocked pending a future decision on the tiered-exclusivity
+grading limitation (see Stage 2 note above) — everything else is live.
+
 ---
 
 ## Build tracker

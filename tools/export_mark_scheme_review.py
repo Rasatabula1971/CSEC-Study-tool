@@ -42,14 +42,19 @@ MAROON_FONT  = Font(color="FFFFFF")                    # white text on dark-red 
 WRAP_ALIGN   = Alignment(wrap_text=True, vertical="top")
 
 
-def export(subject: str, reports_root: str) -> Path:
-    csv_path  = Path(reports_root) / f"{subject}_mark_scheme_review.csv"
-    xlsx_path = Path(reports_root) / f"{subject}_mark_scheme_review.xlsx"
+def export(subject: str, reports_root: str, paper: str | None = None) -> Path:
+    csv_name  = f"{subject}_{paper}_mark_scheme_review.csv" if paper else f"{subject}_mark_scheme_review.csv"
+    xlsx_name = f"{subject}_{paper}_mark_scheme_review.xlsx" if paper else f"{subject}_mark_scheme_review.xlsx"
+    csv_path  = Path(reports_root) / csv_name
+    xlsx_path = Path(reports_root) / xlsx_name
 
     if not csv_path.exists():
         sys.exit(f"ERROR: CSV not found: {csv_path}\nRun extract_mark_scheme.py first.")
 
-    with open(csv_path, newline="", encoding="utf-8") as f:
+    # utf-8-sig strips a leading BOM if present (Excel-round-tripped CSVs
+    # carry one so Excel auto-detects UTF-8 instead of misreading non-ASCII
+    # bytes as the system codepage) and is identical to utf-8 when absent.
+    with open(csv_path, newline="", encoding="utf-8-sig") as f:
         reader = csv.DictReader(f)
         rows   = list(reader)
         cols   = reader.fieldnames or []
@@ -133,13 +138,17 @@ def main() -> None:
         description="Export mark-scheme review CSV to formatted Excel."
     )
     ap.add_argument("--subject", required=True, help="Subject ID (e.g. Economics)")
+    ap.add_argument("--paper", default=None,
+                    help="Paper key suffix for multi-paper subjects (e.g. paper_02), "
+                         "matching extract_mark_scheme.py's --paper convention. "
+                         "Omit for single-paper subjects.")
     args = ap.parse_args()
 
     reports_root = os.getenv("REPORTS_ROOT")
     if not reports_root:
         sys.exit("ERROR: REPORTS_ROOT not set in .env")
 
-    out = export(args.subject, reports_root)
+    out = export(args.subject, reports_root, paper=args.paper)
     print(f"Excel written: {out}")
 
 

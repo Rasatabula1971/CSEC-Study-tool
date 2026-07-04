@@ -1155,7 +1155,7 @@ stages listed here.
 | MS-2 | Stage 2 — Economics manual verify | ✅ Complete |
 | MS-3 | Stage 3 — Economics lock + mark_points insert | ✅ Complete |
 | MS-4 | Stage 4 — quiz picker + grader wire-up (Economics first) | ✅ Complete |
-| MS-5 | Stage 5 — rollout to remaining 6 subjects | ⬜ Not started |
+| MS-5 | Stage 5 — rollout to remaining 6 subjects | 🔶 In progress |
 | MS-6 | Stage 6 — Subject Reports fallback (deferred) | ⬜ Not started |
 
 **MS-0 flag:** checked whether the Stage 0 backfill actually ran for Economics —
@@ -1165,6 +1165,66 @@ script was never built or run. Some `chunks.question_num` values are populated
 for Economics past-paper chunks regardless (70/191 non-NULL), but that appears
 to come from another ingestion path, not a confirmed Stage 0 pass. Left as Not
 started rather than marked complete on assumption.
+
+**MS-5 note (2026-07-03) — Integrated_Science Stage 1 (extract) complete.**
+Mark scheme is at pages 163-174 of `csec-integrated-science-syllabus_
+effectiveforexamsfrom2027.pdf` (Q1-6, 2025 specimen). A dedicated
+`parse_mark_scheme_syllref()` tabular parser was added to `tools/
+extract_mark_scheme.py` (`"layout": "syllref_table"`) after a first pass
+(no layout set, fell through to the prose parser) silently dropped several
+real sub-parts — see `MARK_SCHEME_BUILD_PLAN.md`'s Integrated_Science section
+for the full failure-mode writeup. Re-extraction: 45 real sub-parts / 122
+CSV rows, every question's marks total verified against the PDF's own
+"Total" line, zero `[REVIEW NEEDED]`/excluded/artifact rows, 114/122 rows
+mapped via real Syll. Ref codes (the remaining 8 were a cross-edition
+numbering reference to the old code `2.1.9` — resolved via Ricky's
+confirmation to `INTSCI-2.5.1`, documented in `KNOWN_CONTENT_GAPS.md`).
+
+**Stage 2 (verify) + Stage 3 (lock) complete (2026-07-04).** Ricky reviewed
+the 122-row CSV directly (not the Excel export — Excel round-tripping a non-
+BOM'd UTF-8 CSV corrupted the display of accented/special characters; fixed
+by adding a UTF-8 BOM and switching every CSV read/write in `extract_mark_
+scheme.py`/`lock_mark_scheme.py`/`export_mark_scheme_review.py` to
+`utf-8-sig`, which is backward-compatible with every other subject's non-
+BOM'd CSV). 108 of 122 rows verified and eligible; 14 stayed
+`needs_manual_entry=1` after a structural pass identified genuine tiered/
+mutually-exclusive scoring (e.g. "any ONE of the following", "7-9 points OR
+4-6 points") that the current flat boolean `GRADING_SCHEMA` can't express
+correctly yet — a real instance of the documented "tiered exclusivity"
+limitation, not a review shortcut. `tools/lock_mark_scheme.py --subject
+Integrated_Science --paper paper_02` locked **108 mark_points, 23 distinct
+objectives** (`mark_scheme_locks` row recorded, page_range 163-174). This is
+in addition to — not overlapping with — 1,282 pre-existing `Integrated_
+Science` mark_points from an earlier, separate ingestion pass
+(`source_type='past_paper'`, chunk-based IDs); the lock's DELETE-then-insert
+is correctly scoped to just this pipeline's own `-qb`-pattern rows, confirmed
+by row count before/after.
+
+**Stage 4 (wire) complete (2026-07-04).** Real, page-cited question text
+extracted from the specimen's own question paper (pages 142-162 of the
+syllabus PDF — page 141 excluded, its numbered instructions "1."-"7." reuse
+the same bare-number pattern the question-opener regex looks for) via
+`tools/ingest_intsci_specimen_questions.py`, mirroring IT's stem-extraction
+pattern (native digital text, no OCR needed). All 42 distinct question_ids
+matched on the first pass except one: the mark scheme mislabels a Q4 sub-
+part `(iii)` when the real paper only has `(i)`/`(ii)` — confirmed a genuine
+source-PDF typo (exact content match under the "wrong" label, same class of
+issue as Economics' qb6(d) mislabel) and mapped via a targeted key override
+rather than renaming the already-locked `mark_points` row. New
+`tools/export_stems_review.py` produces a properly-formatted Excel companion
+(wrapped `stem_text` column, real row heights) for comfortable Stage 2
+reading — the CSV stays authoritative; edits made in the Excel copy get
+synced back before locking. `tools/lock_intsci_specimen_stems.py --dry-run`
+then live: **42 stem chunks inserted, 0 with page=NULL**, and the exact
+`/api/questions/{subject_id}` quiz-picker query now returns **42 gradeable
+Integrated_Science questions** — confirmed live against the database, not
+assumed from the insert count.
+
+Stages 1-4 are now all complete for Integrated_Science's Paper 02 2025
+Specimen: 108 mark_points across 23 objectives, all with real, page-cited
+stems, live in the quiz picker. 14 rows remain deliberately unlocked
+(genuine tiered/mutually-exclusive scoring the grading schema can't express
+yet — see the Stage 3 note above).
 
 **MS-3 note:** 316 rows reviewed, 224 eligible, 529 mark_points locked.
 
