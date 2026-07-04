@@ -130,36 +130,67 @@ during Stage 2 review, same discipline as Integrated_Science's `INTSCI-2.5.1`
 resolution above). If confirmed, no further action; if wrong, correct
 `mapped_objective_id` directly in the CSV/Excel before Stage 3 lock.
 
-### Page 16 ambiguity — needs Ricky's manual read before Paper 032 work starts
+### Page 16 ambiguity — RESOLVED (2026-07-04)
 
 The 19-page Mark Schemes bundle (`Official CXC Principles of Accounts Mark
-Schemes and Keys from Syllabus Bundle.pdf`) has one page whose paper
-assignment could not be determined from text alone. Page 16's header/doc-code
+Schemes and Keys from Syllabus Bundle.pdf`) had one page whose paper
+assignment couldn't be determined from text alone. Page 16's header/doc-code
 reads `01239020/KMS/SPEC 2017` — Paper 02's own code, matching pages 4-13 —
 but its content is bare-numbered items `6.`/`7.`/`8.` (a full Cash Book table,
-a one-line expense example, a Trading and P&L account) that read as a numeric
-continuation of Paper 032's item-1-5 (page 15) / item-9-10 (page 17) sequence
-rather than Paper 02's `Question N` lettered-part style used on every other
-Paper 02 page. Could genuinely be Paper 02's own Question 6-8 using a
-different heading convention for later questions, or a Paper 032 items-6-8
-page whose header metadata was mis-stamped during CXC's own PDF assembly
-(the same class of defect as the Economics `qb6(d)` and Integrated_Science
-Q4 mislabels documented elsewhere in this file / the build plan). The
-specimen question-paper PDF (`Official CXC Principles of Accounts Specimen
-Papers from Syllabus Bundle.pdf`) can't resolve it by cross-check either —
-its Paper 02 section (pages 18-38) is a blank answer-booklet template with
-barcode areas and no visible question text.
+a one-line expense example, a Trading and P&L account).
 
-**Deliberately excluded from both papers' extraction pending a manual read of
-the actual page image** (not just the extracted text layer, which is
-identical either way) — see `tools/mark_scheme_page_ranges.json`'s
-`Principles_of_Accounts` entry note. Paper 02's own Q1-5 extraction (pages
-4-13, unaffected by this ambiguity) is complete and does not depend on this
-being resolved.
+**Resolved by cross-checking against the real Paper 032 question paper**
+(`Official CXC Principles of Accounts Specimen Papers from Syllabus
+Bundle.pdf`, pages 42-49 — the actual case-study exam paper, not the blank
+answer-booklet Paper 02 section checked previously). Page 16's content
+matches Paper 032's real Questions 6, 7, 8 exactly: the Cash Book figures
+match the real transaction list word-for-word (Jan 6 purchases $3,750/$1,900,
+Jan 9 sale $360, Jan 14 loan $5,000, etc.), the expense example list (Water/
+advertising/taxes) matches the real Q7's expense-naming prompt, and the
+Trading & P&L Account's expense figures (Electricity $1,240, Cooking gas
+$1,180, Wages $2,720, Transportation $175, Telephone $45) match the real Q8
+scenario's stated expenses exactly. Confirmed: page 16's `01239020` doc-code
+is a genuine CXC production mislabel (same class of defect as the Economics
+`qb6(d)` and Integrated_Science Q4 mislabels) — it belongs to Paper 032, not
+Paper 02. Paper 032's Key is pages **15-17, contiguous**, items 1-10, and its
+marks sum to exactly 40 (1+2+1+6+1+10+2+13+2+2), matching the real question
+paper's own "Total 40 marks" line.
 
-**Paper 032 (items 1-10, pages 15/17/19) not yet extracted at all** —
-deferred, same priority order every other subject follows (Paper 02 first).
-Its item-6-8 slot depends on the page 16 resolution above.
+### Paper 032 (items 1-10, pages 15-17) — three items unmapped
+
+**Item 7 — "Name TWO other items of expense" (4 candidate rows, 2 marks
+capped)** — Water / Advertising / Taxes / Any other suitable business
+expense.
+
+**Item 9 — "State TWO ways to avoid vegetable spoilage" (4 candidate rows, 2
+marks capped)** — Buy small quantities / Better storage / Change the
+supplier / Change the variety of vegetables.
+
+**Item 10 — "List TWO ways to increase sales" (4 candidate rows, 2 marks
+capped)** — Promotions / Advertising / Reduction in price / Change of menu.
+
+**Status:** the content-based keyword matcher left all three unmapped — the
+candidate answers are single words/short phrases with too little vocabulary
+to match confidently. Unlike Paper 02's two candidate-mapping cases above,
+a direct read of the `Principles_of_Accounts` objectives table (106
+objectives) found **no plausible match** for items 9 and 10 — searches for
+"spoilage," "stock," "market," "promot," and "advertis" all returned zero
+objectives. This content (avoiding food spoilage, increasing sales through
+promotions) reads as general small-business-operations/marketing material —
+arguably closer to Principles_of_Business's syllabus than core Accounting —
+rather than an accounting-specific concept. Item 7 is closer to genuine
+accounting territory (expense classification for final accounts) but no
+objective was found with a strong enough textual match either; `POA-6.11`
+("determine the amount of expenses or revenues to be transferred to the
+Income Statement") is the nearest topical neighbour but is about amounts,
+not identifying additional expense types.
+
+**Resolved (2026-07-04):** left as a known gap, same as the POB market-
+structures precedent. All 12 rows across items 7, 9, and 10 were flagged
+`excluded_reason='no_matching_objective'` and excluded at Stage 3 lock —
+the other 7 items (36 mark_points) locked and are live in the quiz picker.
+These three items remain permanently ungraded unless a future syllabus
+edition or objective-mapping pass finds a real match.
 
 ---
 

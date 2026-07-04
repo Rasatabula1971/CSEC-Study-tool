@@ -205,6 +205,74 @@ def _run_migration(db: sqlite3.Connection, version: str, description: str,
         raise
 
 
+def _migrate_mark_scheme_locks_composite_key(db: sqlite3.Connection) -> None:
+    """Rebuild mark_scheme_locks with PRIMARY KEY (subject_id, page_range).
+
+    Version-tracked manually (not via _run_migration's generic SQL-string
+    splitter) because the correct action depends on whether the table
+    exists yet at all: a DB where no subject has ever been through
+    tools/lock_mark_scheme.py has no mark_scheme_locks table, and that is a
+    normal, expected case -- not an error. _run_migration would re-raise on
+    the resulting "no such table" instead of treating it as a no-op create.
+    """
+    version = "m023_mark_scheme_locks_composite_key"
+    row = db.execute(
+        "SELECT 1 FROM schema_migrations WHERE version = ?", (version,)
+    ).fetchone()
+    if row:
+        return
+
+    try:
+        exists = db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mark_scheme_locks'"
+        ).fetchone()
+        if not exists:
+            db.execute(
+                """
+                CREATE TABLE mark_scheme_locks (
+                    subject_id  TEXT NOT NULL REFERENCES subjects(subject_id),
+                    page_range  TEXT NOT NULL,
+                    source_pdf  TEXT NOT NULL,
+                    locked_at   TEXT DEFAULT (datetime('now')),
+                    row_count   INTEGER NOT NULL,
+                    PRIMARY KEY (subject_id, page_range)
+                )
+                """
+            )
+        else:
+            db.execute(
+                """
+                CREATE TABLE mark_scheme_locks_v2 (
+                    subject_id  TEXT NOT NULL REFERENCES subjects(subject_id),
+                    page_range  TEXT NOT NULL,
+                    source_pdf  TEXT NOT NULL,
+                    locked_at   TEXT DEFAULT (datetime('now')),
+                    row_count   INTEGER NOT NULL,
+                    PRIMARY KEY (subject_id, page_range)
+                )
+                """
+            )
+            db.execute(
+                """
+                INSERT OR IGNORE INTO mark_scheme_locks_v2
+                    (subject_id, page_range, source_pdf, locked_at, row_count)
+                SELECT subject_id, page_range, source_pdf, locked_at, row_count
+                FROM   mark_scheme_locks
+                """
+            )
+            db.execute("DROP TABLE mark_scheme_locks")
+            db.execute("ALTER TABLE mark_scheme_locks_v2 RENAME TO mark_scheme_locks")
+
+        db.execute(
+            "INSERT INTO schema_migrations (version, description) VALUES (?, ?)",
+            (version, "mark_scheme_locks (subject_id, page_range) composite primary key"),
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+
+
 def apply_runtime_migrations(db: sqlite3.Connection) -> None:
     """Bring the live DB up to date. Two layers:
 
@@ -582,6 +650,38 @@ def apply_runtime_migrations(db: sqlite3.Connection) -> None:
     except sqlite3.OperationalError:
         pass  # source_type column absent on a very old DB -- leave source_rank NULL
 
+    # Backfill mark_points.source_page_range (m022) for the common, unambiguous
+    # case: a subject whose mark-scheme-pipeline rows (doc_id IS NULL) all trace
+    # to a single historical mark_scheme_locks page_range. Only touches rows
+    # where exactly one distinct page_range is on record for that subject --
+    # a subject with two (a two-paper subject like Principles_of_Accounts,
+    # post-incident) is left alone deliberately, since guessing which of the
+    # two page_ranges an existing NULL-tagged row belongs to would risk
+    # mis-tagging it; that case needs an explicit one-time data repair
+    # instead (see MARK_SCHEME_BUILD_PLAN.md).
+    try:
+        db.execute(
+            """
+            UPDATE mark_points
+            SET source_page_range = (
+                SELECT msl.page_range
+                FROM   mark_scheme_locks msl
+                JOIN   objectives o ON o.subject_id = msl.subject_id
+                WHERE  o.objective_id = mark_points.objective_id
+            )
+            WHERE  source_page_range IS NULL
+              AND  doc_id IS NULL
+              AND  (
+                SELECT COUNT(DISTINCT msl2.page_range)
+                FROM   mark_scheme_locks msl2
+                JOIN   objectives o2 ON o2.subject_id = msl2.subject_id
+                WHERE  o2.objective_id = mark_points.objective_id
+              ) = 1
+            """
+        )
+    except sqlite3.OperationalError:
+        pass  # mark_scheme_locks/source_page_range absent on a very old DB
+
     # Normalise question_id to the -stem convention used by ingest_solutions.py. Old
     # PDF-ingester rows stored question_id without the suffix; this makes the
     # grade-picker join work for all rows. Idempotent via the NOT LIKE guard.
@@ -724,6 +824,38 @@ def apply_runtime_migrations(db: sqlite3.Connection) -> None:
                    "mark_points.mark_group_id + mark_points.group_max_marks",
                    "ALTER TABLE mark_points ADD COLUMN mark_group_id TEXT;"
                    "ALTER TABLE mark_points ADD COLUMN group_max_marks INTEGER")
+
+    # m022: mark_points.source_page_range — tags which paper's lock run wrote
+    # each row (e.g. "4-13" for a subject's Paper 02, "15-17" for its Paper
+    # 032). Added after a real data-loss incident: tools/lock_mark_scheme.py's
+    # DELETE-then-reinsert was scoped only by subject_id, not by paper, so
+    # locking a SECOND paper for a subject that already had a first paper
+    # locked (Principles_of_Accounts: Paper 02 locked, then Paper 032 locked)
+    # silently deleted the first paper's 127 mark_points. This column lets
+    # lock_subject() scope its DELETE to just the paper being re-locked.
+    # NULLABLE — backfilled below (Layer 2) for subjects with exactly one
+    # historical lock event, which is unambiguous. A subject whose rows were
+    # caught by the incident before this fix needed a one-time manual
+    # restore + explicit stamp, not a generic backfill (see MARK_SCHEME_
+    # BUILD_PLAN.md's "Lock script robustness requirements" for the
+    # Principles_of_Accounts recovery).
+    _run_migration(db, "m022_mark_points_source_page_range",
+                   "mark_points.source_page_range",
+                   "ALTER TABLE mark_points ADD COLUMN source_page_range TEXT")
+
+    # m023: mark_scheme_locks composite primary key (subject_id, page_range)
+    # instead of subject_id alone — the same incident (see m022) was also
+    # caused in part by this table only ever holding ONE row per subject:
+    # locking Paper 032 for Principles_of_Accounts silently overwrote the
+    # audit row for its already-locked Paper 02 via INSERT OR REPLACE on the
+    # subject_id primary key, losing the record of Paper 02 ever having been
+    # locked at all. SQLite cannot ALTER a PRIMARY KEY in place, so this is a
+    # rebuild — done as bespoke Python (not the generic _run_migration SQL
+    # splitter) because the table may not exist yet on a DB where no subject
+    # has ever been through the mark-scheme lock pipeline, and "no such
+    # table" must be handled as a normal case, not an error to crash
+    # startup on.
+    _migrate_mark_scheme_locks_composite_key(db)
 
     # m019: objective_videos table — pre-qualified YouTube links keyed to objectives,
     # loaded by backend/load_video_links.py (PHASE: build). Runtime path reads only.

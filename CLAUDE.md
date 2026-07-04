@@ -1290,6 +1290,53 @@ deliberately excluded — see `KNOWN_CONTENT_GAPS.md`. Paper 032 (items 1-10)
 not yet extracted, deferred per the standard priority order. Full detail in
 `MARK_SCHEME_BUILD_PLAN.md`'s "Principles_of_Accounts" section.
 
+**MS-5 follow-up (2026-07-04) — Paper 032 locked + a real data-loss bug found
+and fixed.** Page 16's ambiguity resolved: cross-checked word-for-word
+against the real Paper 032 question paper (Specimen Papers bundle, pages
+42-49) and confirmed it genuinely belongs to Paper 032 (items 6-8), not
+Paper 02 — a CXC production mislabel, same class as the Economics `qb6(d)`
+defect. `tools/extract_poa_paper032.py` (new) extracted Paper 032's Key
+(pages 15-17, contiguous, 10 items, 40 marks total, cross-referenced
+against the real question paper for marks since the Key itself states
+none) — 3 items (7, 9, 10) came back with no matching objective and were
+excluded (`excluded_reason='no_matching_objective'`); the other 7 locked to
+**36 mark_points**. **Locking Paper 032 exposed a real bug**:
+`lock_mark_scheme.py`'s DELETE was scoped only by subject, not by paper, so
+it silently deleted Paper 02's already-locked 127 mark_points, and
+`mark_scheme_locks`'s subject-only primary key meant the Paper 032 lock
+also overwrote the audit record of Paper 02 ever being locked. Fixed via
+`mark_points.source_page_range` (stamped per row, migration m022) +
+composite `(subject_id, page_range)` key on `mark_scheme_locks` (m023);
+Paper 02's 127 rows restored from the pre-incident `@backup_first` backup
+and re-stamped. Independently verified: **163 total mark_points** (127 +
+36), both papers' `mark_scheme_locks` rows present, all 20 Paper 02
+questions still gradeable, unchanged. Regression-pinned by
+`tests/test_lock_mark_scheme.py::test_second_paper_lock_does_not_delete_
+first_papers_rows`. Full detail in `MARK_SCHEME_BUILD_PLAN.md`'s Stage 3
+"Lock script robustness requirements (c)".
+
+**Paper 032 stems wired (2026-07-04) — all four gates now complete for
+BOTH Principles_of_Accounts papers.** `tools/ingest_poa_paper032_questions.py`
+(new) built real, page-cited stems (pages 43-48 of the Specimen Papers
+bundle) for the 7 items with a locked mark_points row (items 1-6, 8 — items
+7/9/10 excluded, no matching objective). Each stem repeats the shared
+case-study context (Thomas Timberland's restaurant) it needs to be
+self-contained, same discipline as every other subject's multi-part
+questions in this pipeline. One wording adjustment: item 6's source text
+says "Using the table on page 7" (a blank template page in the original
+exam booklet with no equivalent here) — reworded to "the table below"
+since the transactions data is already included in the stem; no gradeable
+content changed. `tools/lock_poa_paper032_stems.py` (new, own specimen
+`documents` row distinct from Paper 02's — same PDF, different paper,
+mirrors Economics' two-specimen pattern) inserted **7 stem chunks, 0 with
+page=NULL**. Independently verified: **27 total gradeable Principles_of_
+Accounts questions** (20 Paper 02 + 7 Paper 032), 163 mark_points across
+them (127 + 36, exact match). Also fixed in passing: Paper 02's specimen
+`documents` row had `paper`/`year` NULL since its original lock (a
+pre-existing gap predating this session, confirmed via the incident
+backup — cosmetic only, never affected grading); backfilled to `Specimen
+Paper 02`/2017. Suite: 749 passed, 1 skipped.
+
 **POB Paper 02 note:** Extraction complete (182 rows, Questions 1-5). Stage 2
 review complete — 182/182 `verified=1`, zero classification orphans (68
 ready-for-lock / 10 artifact / 0 excluded / 108 manual-entry, 4 of which also

@@ -601,6 +601,8 @@ Create `tools/lock_mark_scheme.py`:
 
 General principle: do not re-implement or inline DB connection/migration logic per script — import the canonical `apply_runtime_migrations` from `app.py`, and call it at every point where schema-dependent assumptions could be violated by that script's own writes, not just at script start.
 
+**(c) Scope the DELETE by paper, not just subject (POA, 2026-07-04).** Locking Paper 032 for Principles_of_Accounts silently deleted Paper 02's already-locked 127 mark_points — the DELETE was scoped by subject only, and `mark_scheme_locks`'s `subject_id`-only primary key meant the second lock also overwrote the audit record of the first. Fixed via `mark_points.source_page_range` (stamped per row, scopes the DELETE to just the paper being relocked) and a composite `(subject_id, page_range)` key on `mark_scheme_locks` (migrations m022/m023). Paper 02's 127 rows were restored from the pre-incident `@backup_first` snapshot and re-stamped; independently verified afterward (163 total rows, both papers' locks present, all 20 Paper 02 questions still gradeable). Regression-pinned by `tests/test_lock_mark_scheme.py::test_second_paper_lock_does_not_delete_first_papers_rows`.
+
 ---
 
 ## Stage 4 — Wire (quiz picker + grading)
@@ -1060,9 +1062,29 @@ Principles_of_Accounts questions**, 127 mark_points total across them
 **All four gates are now complete for Principles_of_Accounts' Paper 02 2017
 Specimen.** Nothing remains deferred for this specimen (unlike Integrated_
 Science's 14 held-back rows) — every locked mark point reached `mark_points`
-and every question_id has a live, page-cited stem. Paper 032 (items 1-10)
-and the page-16 ambiguity (see `KNOWN_CONTENT_GAPS.md`) remain open for a
-future session, same priority order as every other subject's Paper 032.
+and every question_id has a live, page-cited stem.
+
+**Paper 032 completed 2026-07-04.** The page-16 ambiguity above resolved:
+cross-checked word-for-word against the real Paper 032 question paper
+(Specimen Papers bundle, pages 42-49) and confirmed page 16 genuinely
+belongs to Paper 032 (items 6-8) — a CXC doc-code mislabel, not a Paper 02
+continuation. `tools/extract_poa_paper032.py` extracted the Key (pages
+15-17, contiguous once the page-16 question was settled, 10 items, 40
+marks total — cross-referenced against the real question paper for marks
+since the Key itself states none). Items 7, 9, 10 excluded
+(`no_matching_objective` — see `KNOWN_CONTENT_GAPS.md`); the other 7 locked
+to 36 mark_points. `tools/ingest_poa_paper032_questions.py` +
+`tools/lock_poa_paper032_stems.py` (both new) wired real, page-cited stems
+(pages 43-48) for all 7 — each self-contained with the shared case-study
+context it needs, one wording adjustment (a "see page 7" booklet reference
+with no equivalent here, reworded to "the table below," no gradeable
+content changed). **All four gates now complete for BOTH Principles_of_
+Accounts papers: 27 total gradeable questions (20 + 7), 163 mark_points
+(127 + 36).**
+
+Locking Paper 032 also exposed and led to fixing a real cross-paper
+data-loss bug in `lock_mark_scheme.py` itself — see Stage 3's "Lock script
+robustness requirements (c)" above for the full incident and fix.
 
 ---
 

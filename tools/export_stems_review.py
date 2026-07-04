@@ -59,9 +59,16 @@ COLUMN_WIDTHS = {
 ROW_HEIGHT = 90  # points -- tall enough for a multi-line stem_text to read comfortably
 
 
-def export(subject: str, reports_root: str) -> Path:
-    csv_path  = Path(reports_root) / f"{subject}_specimen_stems_review.csv"
-    xlsx_path = Path(reports_root) / f"{subject}_specimen_stems_review.xlsx"
+def export(subject: str, reports_root: str, paper: str | None = None) -> Path:
+    # Multi-paper subjects (e.g. Principles_of_Accounts' Paper 032, whose
+    # stems come from a distinct ingest script/CSV than its Paper 02 stems)
+    # use a "{subject}_{paper}_stems_review.csv" filename instead of the
+    # single-paper "{subject}_specimen_stems_review.csv" convention --
+    # mirrors export_mark_scheme_review.py's --paper handling.
+    csv_name  = f"{subject}_{paper}_stems_review.csv" if paper else f"{subject}_specimen_stems_review.csv"
+    xlsx_name = f"{subject}_{paper}_stems_review.xlsx" if paper else f"{subject}_specimen_stems_review.xlsx"
+    csv_path  = Path(reports_root) / csv_name
+    xlsx_path = Path(reports_root) / xlsx_name
 
     if not csv_path.exists():
         sys.exit(f"ERROR: CSV not found: {csv_path}\nRun ingest_<subject>_specimen_questions.py first.")
@@ -109,13 +116,17 @@ def main() -> None:
         description="Export a specimen-stems review CSV to a well-formatted Excel workbook."
     )
     ap.add_argument("--subject", required=True, help="Subject ID (e.g. Integrated_Science)")
+    ap.add_argument("--paper", default=None,
+                    help="Paper key suffix for multi-paper subjects (e.g. paper_032), "
+                         "matching ingest_<subject>_<paper>_questions.py's naming. "
+                         "Omit for single-paper subjects.")
     args = ap.parse_args()
 
     reports_root = os.getenv("REPORTS_ROOT")
     if not reports_root:
         sys.exit("ERROR: REPORTS_ROOT not set in .env")
 
-    out = export(args.subject, reports_root)
+    out = export(args.subject, reports_root, paper=args.paper)
     print(f"Excel written: {out}")
 
 
