@@ -301,7 +301,7 @@ Write-Host "  Ollama source: $OllamaSrc"
 Set-Pass $s
 
 # ---------------------------------------------------------------------------
-# STEP 7 - Copy launcher files to 00_LAUNCH\ and START_STUDYING.bat to root
+# STEP 7 - Copy launcher files to 00_LAUNCH\ and Install Study Tutor.bat to root
 # ---------------------------------------------------------------------------
 $s = "7. Copy launcher files"
 Write-Host "STEP $s ..."
@@ -325,13 +325,13 @@ foreach ($f in $launchFiles) {
     Write-Host "  -> $LaunchDir\$f"
 }
 
-# START_STUDYING.bat goes to the SSD root
-$startSrc = "$TemplateDir\START_STUDYING.bat"
+# Install Study Tutor.bat goes to the SSD root
+$startSrc = "$TemplateDir\Install Study Tutor.bat"
 if (-not (Test-Path $startSrc)) {
     Set-Fail $s "Expected launcher file missing: $startSrc"
 }
-Copy-Item -Path $startSrc -Destination "$SsdRoot\START_STUDYING.bat" -Force
-Write-Host "  -> $SsdRoot\START_STUDYING.bat  [root entry point]"
+Copy-Item -Path $startSrc -Destination "$SsdRoot\Install Study Tutor.bat" -Force
+Write-Host "  -> $SsdRoot\Install Study Tutor.bat  [root entry point]"
 
 Set-Pass $s
 
@@ -419,6 +419,6 @@ Write-Host "    [3] Place .env at $BackendDst\.env"
 Write-Host "          (copy .env.example from the repo, set SSD_ROOT to the"
 Write-Host "          drive letter the SSD will use on Rylee's machine - or"
 Write-Host "          use a relative approach; see CLAUDE.md SSD Safety Rules)"
-Write-Host "    [4] Test: run $SsdRoot\START_STUDYING.bat on a clean machine"
+Write-Host "    [4] Test: run $SsdRoot\Install Study Tutor.bat on a clean machine"
 Write-Host "          with no Python or Ollama installed."
 Write-Host ""
