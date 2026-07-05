@@ -481,8 +481,8 @@
     populateSections();
   }
 
-  async function loadPracticeQuestion(){
-    const objId=objectiveSelect.value;
+  async function loadPracticeQuestion(explicitObjId){
+    const objId=explicitObjId||objectiveSelect.value;
     if(!state.subjectId||!objId)return;
     state.isLoading=true;updateLoadBtn();
     const prevLabel=loadBtn.textContent;loadBtn.textContent='Generating…';
@@ -706,7 +706,20 @@
   submitBtn.addEventListener('click',submitAnswer);
   answerTextarea.addEventListener('keydown',(e)=>{if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){e.preventDefault();if(!submitBtn.disabled)submitAnswer();}});
 
-  function init(){resetFilters();fetchSubjects();updateLoadBtn();updateSubmitBtn();updateWordCount();}
+  async function init(){
+    resetFilters();
+    await fetchSubjects();
+    // Quick-practice entry point (Home's "Quick practice" button): jump straight
+    // to a practice question for one objective, skipping mode/section/objective
+    // selection entirely -- mirrors study_plan.html's ?objective= handling.
+    const oid=new URLSearchParams(window.location.search).get('objective');
+    if(oid){
+      setMode('practice');
+      await loadPracticeQuestion(oid);
+      history.replaceState(null,'','/quiz');
+    }
+    updateLoadBtn();updateSubmitBtn();updateWordCount();
+  }
   init();
 </script>
 <div class="footer-note">Done for the day?<button class="done-btn" id="doneBtn" onclick="doneStudying()">Done Studying</button></div>

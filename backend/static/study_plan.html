@@ -1188,7 +1188,13 @@
     });
   })();
 
-  async function init(){await fetchSubjects();enterPlanMode();updateSubmitBtn();updateWordCount();}
+  async function init(){
+    await fetchSubjects();
+    const oid=new URLSearchParams(window.location.search).get('objective');
+    if(oid){await openSingleObjective(oid,'link');history.replaceState(null,'','/plan');}
+    else enterPlanMode();
+    updateSubmitBtn();updateWordCount();
+  }
   init();
 </script>
 <div class="footer-note">Done for the day?<button class="done-btn" id="doneBtn" onclick="doneStudying()">Done Studying</button></div>

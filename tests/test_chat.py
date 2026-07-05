@@ -93,3 +93,14 @@ def test_chat_has_open_visual_dialog_function():
     assert "function appendVisualizeButton(objectiveId, msgEl)" in HTML
     # Close wiring IIFE must reference the dialog by ID (not study_plan.html's $ shorthand).
     assert "document.getElementById('visualDialog')" in HTML
+
+
+def test_grade_card_hides_leitner_jargon():
+    # Stage E: chat.html has its own (separate from feedback.js) grade-card
+    # renderer, which showed raw "Moved to Box N -- next review <ISO date>"
+    # scheduler internals. Replaced with the same student-facing tier label +
+    # relative review interval as the shared Study/Quiz component.
+    assert "Moved to <strong>Box" not in HTML
+    assert "function reviewLine(leitnerBox, nextReview)" in HTML
+    assert "REVIEW_TIER" in HTML
+    assert "${reviewLine(box, nextReview)}" in HTML

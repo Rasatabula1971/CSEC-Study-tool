@@ -61,3 +61,32 @@ def test_quiz_dropped_bespoke_grade_card(client):
     html = client.get("/quiz").text
     assert 'id="gradeCard"' not in html
     assert 'id="tryAnotherBtn"' not in html
+
+
+def test_shared_feedback_component_hides_leitner_jargon(client):
+    """Stage E: the shared grading-feedback component (used by both Study and
+    Quiz) must not surface raw Leitner-box / ISO-date scheduler internals --
+    replaced by a student-facing tier label + a relative review interval."""
+    res = client.get("/static/feedback.js")
+    assert res.status_code == 200
+    js = res.text
+    assert "Moved to" not in js
+    assert "Box ${" not in js and "Box $" not in js
+    assert "function reviewLine" in js
+    assert "REVIEW_TIER" in js
+    # Spot-check a couple of tiers exist with the friendly wording.
+    assert "Still learning this" in js
+    assert "Mastered" in js
+
+
+def test_quiz_reads_url_objective_param_for_quick_practice(client):
+    """Stage D: Home's "Quick practice" button links to /quiz?objective=<id>,
+    which must jump straight to a generated practice question (mode switched
+    to Syllabus Practice, loadPracticeQuestion called directly with that id),
+    skipping the mode/paper/topic selection chain entirely."""
+    html = client.get("/quiz").text
+    assert "new URLSearchParams(window.location.search).get('objective')" in html
+    assert "await loadPracticeQuestion(oid)" in html
+    assert "setMode('practice')" in html
+    # loadPracticeQuestion must accept an explicit id, not only read the select.
+    assert "async function loadPracticeQuestion(explicitObjId)" in html

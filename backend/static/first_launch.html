@@ -48,10 +48,33 @@
       cursor: pointer;
       transition: opacity 120ms ease, transform 120ms ease;
     }
+    .continue-btn.hidden { display: none; }
     .continue-btn:hover { opacity: 0.92; }
     .continue-btn:active { transform: translateY(1px); }
     .continue-btn:disabled { opacity: 0.5; cursor: default; }
     .continue-btn:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: 3px; }
+
+    /* Loading bar shown for 30s before Continue appears. */
+    .loading-wrap { margin-top: 30px; }
+    .loading-track {
+      height: 6px;
+      border-radius: 999px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-card);
+      overflow: hidden;
+    }
+    .loading-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--accent-blue);
+      border-radius: 999px;
+      transition: width 30s linear;
+    }
+    .loading-label {
+      margin-top: 10px;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
   </style>
 </head>
 <body>
@@ -60,16 +83,37 @@
       Rylee, I built this because I can't always be there to guide you
       myself. This is the next best thing — made with love, for you.
     </p>
-    <p class="message">160 hours went into building this for you.</p>
+    <p class="message">200+ hours went into building this for you.</p>
     <p class="signature">— Dad</p>
-    <button type="button" class="continue-btn" id="continueBtn">Continue</button>
+
+    <div class="loading-wrap" id="loadingWrap">
+      <div class="loading-track"><div class="loading-fill" id="loadingFill"></div></div>
+      <div class="loading-label">Loading…</div>
+    </div>
+    <button type="button" class="continue-btn hidden" id="continueBtn">Continue</button>
   </div>
 
   <script>
+    // The Continue button stays hidden behind a 30-second loading bar (a deliberate
+    // pause before she can dismiss the message), then the bar is swapped for the
+    // real button. The transition is started on the next frame so the browser
+    // actually animates width 0% -> 100% instead of snapping straight to full.
+    const loadingWrap = document.getElementById('loadingWrap');
+    const loadingFill = document.getElementById('loadingFill');
+    const btn = document.getElementById('continueBtn');
+
+    // setTimeout (not requestAnimationFrame) so the fill still starts even if the
+    // browser tab isn't focused/visible yet -- rAF callbacks can be suspended
+    // indefinitely in a backgrounded tab, which would leave the bar stuck at 0%.
+    setTimeout(() => { loadingFill.style.width = '100%'; }, 20);
+    setTimeout(() => {
+      loadingWrap.style.display = 'none';
+      btn.classList.remove('hidden');
+    }, 30000);
+
     // Shown exactly once, ever. On Continue: record the flag server-side, then go to
     // the regular Welcome page (GET /, which now serves welcome.html since the flag
     // is set). If the POST fails we still navigate -- the message is not worth blocking on.
-    const btn = document.getElementById('continueBtn');
     btn.addEventListener('click', async () => {
       btn.disabled = true;
       btn.textContent = 'Loading…';

@@ -470,3 +470,14 @@ def test_jump_view_no_longer_display_only(jump_client):
     # rationale comment, and no non-interactive (cursor:default) recall pills.
     assert "Display-only" not in html
     assert "cursor:default" not in html
+
+
+def test_plan_page_reads_url_objective_param(jump_client):
+    # Bug (UI overhaul Stage B): welcome.html's Due Today panel links to
+    # /plan?objective=<id>, but study_plan.html's init() never read
+    # location.search, so clicking a due card silently dropped the intended
+    # objective and landed on the generic batch-landing view instead of
+    # jumping straight into that objective's Learn/Check/Feedback flow.
+    html = jump_client.get("/plan").text
+    assert "new URLSearchParams(window.location.search).get('objective')" in html
+    assert "await openSingleObjective(oid,'link')" in html

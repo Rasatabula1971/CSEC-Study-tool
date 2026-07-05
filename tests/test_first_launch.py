@@ -115,3 +115,25 @@ def test_continue_button_old_hanging_pattern_is_gone():
     html = client.get("/").text
     # The original one-line, signal-less POST that could hang forever.
     assert "await fetch('/api/state/welcome-seen', { method: 'POST' });" not in html
+
+
+def test_continue_button_hidden_behind_30s_loading_bar():
+    """The Continue button must not be visible/clickable until a 30-second loading
+    bar finishes, so the message stays on screen for a minimum, deliberate pause
+    before she can dismiss it. Verified at the served-markup layer (no JS runner
+    in this repo, matching this file's existing convention)."""
+    client = _client()
+    html = client.get("/").text
+    assert "next best thing" in html  # confirm this IS first_launch.html
+
+    # Button starts hidden; only the 30s timer removes the hidden class.
+    assert 'class="continue-btn hidden" id="continueBtn"' in html
+    assert "setTimeout(() => {" in html
+    assert "btn.classList.remove('hidden');" in html
+    assert "}, 30000);" in html
+
+    # The fill's own trigger uses setTimeout, not requestAnimationFrame() -- rAF
+    # callbacks can be suspended indefinitely in a backgrounded tab, which would
+    # leave the bar frozen at 0% (confirmed live during manual verification).
+    assert "requestAnimationFrame(" not in html
+    assert "loadingFill.style.width = '100%';" in html

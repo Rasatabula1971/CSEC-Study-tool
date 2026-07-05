@@ -560,6 +560,28 @@ def test_welcome_page_moved_to_welcome_path(client):
     assert "Continue studying" in res.text   # a Welcome-page-only marker
 
 
+def test_welcome_page_has_tutor_link_and_quick_practice(client):
+    """UI overhaul Stage A/D: Home links to Tutor Chat (previously orphaned), and
+    a "Quick practice" action that only appears when something is due, wired to
+    /quiz?objective=<top due id> via updateQuickPracticeLink()."""
+    html = client.get("/welcome").text
+    assert 'href="/chat"' in html
+    assert "Ask the tutor a question" in html
+    assert 'id="quickPracticeLink"' in html
+    assert "function updateQuickPracticeLink" in html
+    assert "'/quiz?objective=' + encodeURIComponent(objectiveId)" in html
+
+
+def test_welcome_due_card_hides_leitner_jargon(client):
+    """Stage E: the Due Today due-card badge and its aria-label showed the raw
+    "Box N" scheduler internal. Replaced with a friendly 3-tier label; the
+    aria-label no longer recites the objective_id + box number either."""
+    html = client.get("/welcome").text
+    assert "'Box ' + n" not in html
+    assert "REVIEW_TIER_LABEL" in html
+    assert "', Box ' + row.leitner_box" not in html
+
+
 def test_chat_page_served_at_chat_path(client):
     """The chat UI moved from / to /chat."""
     res = client.get("/chat")

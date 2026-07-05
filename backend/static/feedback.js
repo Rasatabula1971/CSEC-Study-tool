@@ -13,7 +13,7 @@
         onRetry  : fn | null,   // show a "Try again" button wired to this
         onNext   : fn | null,   // show a "Next" button wired to this
         retryLabel, nextLabel,  // optional button text overrides
-        leitner  : bool         // show the "Moved to Box N" line (default true)
+        leitner  : bool         // show the review-tier line (default true)
      }
 
    Renders: "N of M points" + a thin green progress bar; one row per mark point
@@ -31,6 +31,25 @@
   function shortLabel(pt) {
     const t = pt.point_text || pt.mark_point_id || '';
     return t.length > 90 ? t.slice(0, 90) + '…' : t;
+  }
+
+  // Leitner box -> student-facing tier label + the fixed review interval for
+  // that box (mirrors backend LEITNER_INTERVALS in schedule.py). Replaces the
+  // raw "Box N" / ISO-date scheduler jargon with something a student reads
+  // without needing to know what a Leitner box is.
+  const REVIEW_TIER = {
+    1: { label: 'Still learning this', days: 1 },
+    2: { label: 'Making progress', days: 2 },
+    3: { label: 'Getting solid', days: 4 },
+    4: { label: 'Really strong', days: 7 },
+    5: { label: 'Mastered', days: 15 },
+  };
+
+  function reviewLine(leitnerBox, nextReview) {
+    const tier = REVIEW_TIER[parseInt(leitnerBox, 10)];
+    if (!tier) return `Next review: <strong>${esc(nextReview || 'tomorrow')}</strong>`;
+    const days = `in ${tier.days} day${tier.days !== 1 ? 's' : ''}`;
+    return `<strong>${esc(tier.label)}</strong> — next review ${days}`;
   }
 
   window.renderMissedFeedback = function (container, data, opts) {
@@ -55,7 +74,7 @@
     }).join('');
 
     const leitner = (opts.leitner !== false && data.leitner_box)
-      ? `<div class="fb-leitner">Moved to <strong>Box ${esc(data.leitner_box)}</strong> — next review <strong>${esc(data.next_review || 'tomorrow')}</strong></div>`
+      ? `<div class="fb-leitner">${reviewLine(data.leitner_box, data.next_review)}</div>`
       : '';
     const retryBtn = opts.onRetry
       ? `<button type="button" class="fb-btn fb-retry" data-fb="retry">${esc(opts.retryLabel || 'Try again with this in mind')}</button>`

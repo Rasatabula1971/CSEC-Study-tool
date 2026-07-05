@@ -894,6 +894,23 @@
     syllabus_derived: { text: '⚠ Graded against syllabus-derived criteria',  cls: 'basis-warn' },
   };
 
+  // Leitner box -> student-facing tier label + review interval (mirrors
+  // feedback.js's REVIEW_TIER / backend LEITNER_INTERVALS). Replaces raw
+  // "Box N" / ISO-date scheduler jargon in the Tutor Chat grade card too.
+  const REVIEW_TIER = {
+    1: { label: 'Still learning this', days: 1 },
+    2: { label: 'Making progress', days: 2 },
+    3: { label: 'Getting solid', days: 4 },
+    4: { label: 'Really strong', days: 7 },
+    5: { label: 'Mastered', days: 15 },
+  };
+  function reviewLine(leitnerBox, nextReview) {
+    const tier = REVIEW_TIER[parseInt(leitnerBox, 10)];
+    if (!tier) return `Next review: <strong>${escapeHtml(String(nextReview || 'tomorrow'))}</strong>`;
+    const days = `in ${tier.days} day${tier.days !== 1 ? 's' : ''}`;
+    return `<strong>${escapeHtml(tier.label)}</strong> — next review ${days}`;
+  }
+
   function appendGradeCard(gradeResult) {
     hideEmptyState();
 
@@ -964,7 +981,7 @@
         <div class="grade-points">${pointsHtml}</div>
         <div class="grade-footer">
           <div class="grade-leitner">
-            Moved to <strong>Box ${box}</strong> — next review <strong>${escapeHtml(String(nextReview))}</strong>
+            ${reviewLine(box, nextReview)}
           </div>
         </div>
         <div class="feedback-row">
@@ -1044,8 +1061,15 @@
         subjectSelect.appendChild(opt);
       });
 
-      // Restore last-used subject from localStorage, fallback to first in list
-      const saved = localStorage.getItem('last_subject');
+      // Restore the sticky subject from the shared server-side state (same
+      // source study_plan.html and quiz.html use), falling back to
+      // localStorage then the first subject in the list if that fails.
+      let saved = null;
+      try {
+        const r = await fetch(`${API_BASE}/api/state/subject`);
+        if (r.ok) saved = (await r.json()).subject_id;
+      } catch { /* fall through */ }
+      if (!saved) saved = localStorage.getItem('last_subject');
       const target = saved && data.some(s => s.subject_id === saved) ? saved : data[0].subject_id;
       subjectSelect.value = target;
       subjectSelect.dispatchEvent(new Event('change'));
@@ -1229,7 +1253,14 @@
     const opt = subjectSelect.options[subjectSelect.selectedIndex];
     state.subjectId      = opt.value;
     state.subjectDisplay = opt.textContent.trim();
-    if (opt.value) localStorage.setItem('last_subject', opt.value);
+    if (opt.value) {
+      localStorage.setItem('last_subject', opt.value); // legacy fallback only
+      fetch(`${API_BASE}/api/state/subject`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ subject_id: opt.value }),
+      }).catch(() => { /* best-effort */ });
+    }
     setSubjectDisplay(state.subjectId ? state.subjectDisplay : '');
     // Subject changed: invalidate the question list so it refetches.
     state.questionsSubject = '';
