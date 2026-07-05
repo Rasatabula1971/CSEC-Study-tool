@@ -4,7 +4,7 @@ cd /d "%~dp0\.."
 set "SSD_ROOT=%CD%"
 
 REM Derive every path from SSD_ROOT — never hardcode a drive letter
-set "OLLAMA_MODELS=%SSD_ROOT%\01_MODELS\Ollama"
+set "OLLAMA_MODELS=%SSD_ROOT%\01_MODELS\Ollama\models"
 set "OLLAMA_HOST=127.0.0.1:11434"
 set "PYTHONPATH=%SSD_ROOT%\01_TOOLS\lib"
 set "PYTHON=%SSD_ROOT%\01_TOOLS\Python\python.exe"

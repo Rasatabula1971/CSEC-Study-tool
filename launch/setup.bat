@@ -101,7 +101,7 @@ if not defined OLLAMA_MODELS (
     echo.
     echo IMPORTANT: Set Ollama model storage to the SSD. Run this in PowerShell:
     echo.
-    echo     setx OLLAMA_MODELS "%SSD_ROOT%\01_MODELS\Ollama"
+    echo     setx OLLAMA_MODELS "%SSD_ROOT%\01_MODELS\Ollama\models"
     echo.
     echo Then close all windows, restart Ollama, and run this setup again.
     echo.
