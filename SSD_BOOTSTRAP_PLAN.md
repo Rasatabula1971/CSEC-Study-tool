@@ -4,6 +4,8 @@
 
 This document is the build plan for the bootstrap layer. The study app itself (Stages 1–8 of the original playbook) is unchanged.
 
+**Status as of 2026-07-05: built and mostly verified, ready for handover pending one item.** BT-1 through BT-6 (Section 8) are complete. The launcher is renamed to `Install Study Tutor.bat`. A real `OLLAMA_MODELS` path bug was found and fixed (Section 3.3). SmartScreen risk was checked directly, not just assumed (Section 6). The one thing still genuinely open is BT-7 — an actual clean-machine smoke test; everything short of that has been verified on the dev machine (Section 8, item 7).
+
 ---
 
 ## 1. Architecture Decision: Pre-Bundle, Don't Download
@@ -26,7 +28,7 @@ Additions in **bold**. Everything else is from CLAUDE.md.
 
 ```
 {SSD_ROOT}\
-├── START_STUDYING.bat              ← THE ONLY FILE Rylee touches  ★
+├── Install Study Tutor.bat              ← THE ONLY FILE Rylee touches  ★
 ├── .setup_complete                 ← marker, created after first run
 │
 ├── 00_LAUNCH\
@@ -51,9 +53,10 @@ Additions in **bold**. Everything else is from CLAUDE.md.
 │       └── lib\                    ← Ollama runtime DLLs
 │
 ├── 01_MODELS\
-│   └── Ollama\                     ← pre-pulled models (llama3.2:3b, nomic-embed-text)
-│       ├── blobs\
-│       └── manifests\
+│   └── Ollama\
+│       └── models\                 ← pre-pulled models (llama3.2:3b, nomic-embed-text) --
+│           ├── blobs\                 OLLAMA_MODELS must point HERE, not at Ollama\ itself
+│           └── manifests\
 │
 ├── 02_DATABASE\
 │   └── csec.sqlite                 ← pre-initialized with all 7 subjects locked
@@ -73,7 +76,7 @@ Additions in **bold**. Everything else is from CLAUDE.md.
 
 Three batch files, each with one job. Keep them small and obvious.
 
-### 3.1 `START_STUDYING.bat` (SSD root — what Rylee clicks)
+### 3.1 `Install Study Tutor.bat` (SSD root — what Rylee clicks)
 
 ```batch
 @echo off
@@ -118,7 +121,7 @@ echo Free space on SSD: %FREE% bytes
 REM 4. Create desktop shortcut (per-user, no admin needed)
 powershell -NoProfile -Command ^
     "$s = (New-Object -ComObject WScript.Shell).CreateShortcut(\"$env:USERPROFILE\Desktop\CSEC Study.lnk\"); ^
-     $s.TargetPath = '%SSD_ROOT%\START_STUDYING.bat'; ^
+     $s.TargetPath = '%SSD_ROOT%\Install Study Tutor.bat'; ^
      $s.WorkingDirectory = '%SSD_ROOT%'; ^
      $s.IconLocation = '%SSD_ROOT%\01_TOOLS\Python\python.exe'; ^
      $s.Save()"
@@ -141,7 +144,7 @@ cd /d "%~dp0\.."
 set "SSD_ROOT=%CD%"
 
 REM Derive every path from SSD_ROOT — never hardcode a drive letter
-set "OLLAMA_MODELS=%SSD_ROOT%\01_MODELS\Ollama"
+set "OLLAMA_MODELS=%SSD_ROOT%\01_MODELS\Ollama\models"
 set "OLLAMA_HOST=127.0.0.1:11434"
 set "PYTHONPATH=%SSD_ROOT%\01_TOOLS\lib"
 set "PYTHON=%SSD_ROOT%\01_TOOLS\Python\python.exe"
@@ -262,7 +265,7 @@ Copy-Item "$env:LOCALAPPDATA\Programs\Ollama\lib\*" "E:\CSEC_AI_STUDY_PARTNER\01
 
 Verify it runs portably:
 ```powershell
-$env:OLLAMA_MODELS = "E:\CSEC_AI_STUDY_PARTNER\01_MODELS\Ollama"
+$env:OLLAMA_MODELS = "E:\CSEC_AI_STUDY_PARTNER\01_MODELS\Ollama\models"
 & "E:\CSEC_AI_STUDY_PARTNER\01_TOOLS\Ollama\ollama.exe" list
 # Should show llama3.2:3b and nomic-embed-text without prompting for install
 ```
@@ -270,7 +273,7 @@ $env:OLLAMA_MODELS = "E:\CSEC_AI_STUDY_PARTNER\01_MODELS\Ollama"
 ### 4.4 Pre-pull the models onto the SSD
 
 ```powershell
-$env:OLLAMA_MODELS = "E:\CSEC_AI_STUDY_PARTNER\01_MODELS\Ollama"
+$env:OLLAMA_MODELS = "E:\CSEC_AI_STUDY_PARTNER\01_MODELS\Ollama\models"
 ollama pull llama3.2:3b
 ollama pull nomic-embed-text
 ```
@@ -322,15 +325,16 @@ Contents (sketch — write the actual copy in your voice):
 - Ports 8000 and 11434: localhost-only, no firewall rule needed
 - `setx` is never used (those need admin and persist machine-wide); environment is set per-session with `set`
 
-The only thing Windows might prompt about is **SmartScreen** when she double-clicks `START_STUDYING.bat` for the first time. There are two ways to handle this:
+The only thing Windows might prompt about is **SmartScreen** when she double-clicks `Install Study Tutor.bat` for the first time.
 
-**Option A (recommended): Unblock files on your end before shipping.**
+**Status: mitigated and verified (2026-07-05).** Ran `Unblock-File` recursively across the whole SSD (Option A below). Checked *before* running it: zero files on the SSD carried a "downloaded from internet" Zone.Identifier tag in the first place, so the classic MOTW security-warning dialog was never actually going to fire here — the mitigation is a zero-cost safety net for if the SSD's contents ever get re-zipped/re-downloaded before it physically leaves your hands, not a fix for an observed problem.
+
 ```powershell
 Get-ChildItem "E:\CSEC_AI_STUDY_PARTNER" -Recurse | Unblock-File
 ```
 Files copied from the SSD won't have the "downloaded from internet" zone tag, so SmartScreen leaves them alone.
 
-**Option B:** Tell Rylee in advance: "if it says 'Windows protected your PC', click **More info** → **Run anyway**." One time only, then never again.
+**Fallback (Option B):** Tell Rylee in advance: "if it says 'Windows protected your PC', click **More info** → **Run anyway**." One time only, then never again. Note this dialog mainly gates unsigned/unrecognized `.exe`/`.msi` files, not plain `.bat` scripts — and the two `.exe` files this flow actually launches (`ollama.exe`, `python.exe`) are mainstream, signed, widely-distributed software, not obscure custom binaries, so this is a low-probability fallback, not an expected step.
 
 ---
 
@@ -351,30 +355,28 @@ Add one more safety net: on every launch, `launch.bat` does a one-line backup of
 
 ---
 
-## 8. Build Tasks (for Claude Code)
+## 8. Build Tasks — Status (mirrors CLAUDE.md's Bootstrap Layer Tracker BT-1..BT-7)
 
-Ordered list. Hand these to Claude Code one at a time, each with a `/clear` between.
+Originally an ordered list to hand to Claude Code one at a time. All but the last are done.
 
-1. **Bootstrap scripts** — write the four `.bat` files (Section 3) and `welcome.html`. Place them under `06_BACKEND\launch_templates\` in the repo. They get copied to `00_LAUNCH\` on the SSD by a build script.
+1. ✅ **Bootstrap scripts** — the four `.bat` files (Section 3) and `welcome.html` are in `backend/launch_templates/` and get copied to `00_LAUNCH\` on the SSD by the build script.
 
-2. **Build script** — `tools/build_ssd.ps1` that takes a target drive letter and:
-   - Validates the embeddable Python is in place
-   - Runs the dependency bundling (Section 4.2)
-   - Copies Ollama binaries (4.3)
-   - Copies launcher files to `00_LAUNCH\`
-   - Copies the latest `06_BACKEND\` from the repo
-   - Runs `Unblock-File` over the entire SSD
-   - Prints a checklist of every step's pass/fail
+2. ✅ **Build script** — `tools/build_ssd.ps1` exists and does all of: validates the embeddable Python, runs dependency bundling (Section 4.2), copies Ollama binaries (4.3), copies launcher files to `00_LAUNCH\`, copies the latest `06_BACKEND\`, runs `Unblock-File` over the SSD, prints a pass/fail checklist.
 
-3. **Health endpoint hardening** — verify `backend/app.py`'s `/health` returns 200 even before Ollama is fully warm, so `launch.bat`'s polling loop doesn't time out on cold start. The check is "FastAPI is up," not "the whole system is healthy."
+3. ✅ **Health endpoint hardening** — `backend/app.py`'s `/health` returns 200 the moment FastAPI is up, via a background pre-warm task, not a blocking one.
 
-4. **Drive-letter-agnostic config loading** — audit every place `.env` is read. Replace any hardcoded `D:\` or `E:\` with `os.path.dirname(os.path.abspath(__file__))`-derived paths or `SSD_ROOT` from the environment. Add a startup assertion that `SSD_ROOT` is set and exists; fail fast with a clear message if not.
+4. ✅ **Drive-letter-agnostic config loading** — audited; no hardcoded `D:\`/`E:\` remain in the app's own config loading (see CLAUDE.md's BT-4 entry for the specific files checked).
 
-5. **Backup-on-launch** — add a five-line block at the top of `launch.bat` that copies `csec.sqlite` to `07_BACKUPS\csec_backup_{date}.sqlite`, skipping if today's backup already exists.
+5. ✅ **Backup-on-launch** — `launch.bat` copies `csec.sqlite` to `07_BACKUPS\` before starting FastAPI, skipping if today's backup already exists.
 
-6. **Clean-shutdown handling** — `backend/app.py` lifespan handler should close the DB connection on shutdown (SIGTERM from `taskkill`). Without this, the WAL file can be left dirty.
+6. ✅ **Clean-shutdown handling** — `backend/app.py`'s lifespan `finally: db.close()` handles graceful shutdowns; `PRAGMA journal_mode=WAL` + `synchronous=NORMAL` (added separately) means a hard `taskkill` force-kill can't corrupt the DB even without a clean shutdown.
 
-7. **Smoke test on a clean VM** — spin up a fresh Windows 11 VM with no Python, no Ollama, nothing. Plug in (or mount) the SSD. Double-click `START_STUDYING.bat`. The acceptance criteria:
+7. ⬜ **Smoke test on a clean VM — still genuinely open.** This is the one item that requires an actual second, clean machine and can't be verified from here. **What HAS been verified (2026-07-05), on this dev machine, as a partial substitute:**
+   - The portable Python (`01_TOOLS\Python\python.exe`, 3.11.9) correctly imports all 17 packages in `requirements.txt` via its bundled `01_TOOLS\lib` folder.
+   - The portable Ollama binary (`01_TOOLS\Ollama\ollama.exe`), pointed at the SSD's own bundled model folder, finds and serves both `llama3.2:3b` and `nomic-embed-text` with zero failures (fixed a real bug here — see the `OLLAMA_MODELS` note in Section 3.3).
+   - The FastAPI app itself boots successfully end-to-end using ONLY the portable Python + bundled packages + the SSD's own database and `.env` (confirmed `Application startup complete`, Gemini reachable, Ollama pre-warm complete), on a scratch port, then torn down cleanly.
+   - Zero files on the SSD carry a Zone.Identifier (Mark of the Web) tag, so the SmartScreen file-warning is unlikely to appear (Section 6).
+   - This is NOT the same as the real acceptance test below — it proves the bundled components work in isolation on a machine that already has other software installed, not that a genuinely blank Windows 11 install behaves identically. The acceptance criteria for the real test remain:
    - First run completes in under 60 seconds
    - No UAC prompts
    - Browser opens to a working study screen
@@ -398,14 +400,10 @@ The smoke test step is non-negotiable. Testing on your own machine doesn't count
 
 ---
 
-## 10. Open Questions Before Implementation
+## 10. Open Questions — Status
 
-These are decisions only you can make:
-
-1. **Branding the launcher** — should `START_STUDYING.bat` be renamed to something more Rylee-friendly (e.g., `Open Study Tool.bat`)? Spaces in filenames work fine in Windows.
-2. **Custom icon** — currently the desktop shortcut uses the Python icon. Want to commission or pick a simple `.ico` instead? Optional.
-3. **Auto-update path** — do you want a way to push updated lessons or app code to Rylee's SSD without re-shipping the whole thing? If yes, that's a v2 feature: a tiny `update.bat` that pulls from a private GitHub release. Not Phase 1.
-4. **Telemetry** — would it help you to have the system silently log session summaries to a file you can read when you next see the SSD? Or is that a privacy line you don't want to cross? Default: no telemetry.
-5. **Multiple SSDs** — are you giving Rylee a backup SSD? If so, the build script needs a `--clone-from` flag to mirror state between two drives. Probably out of scope for now.
-
-Decide these and we can refine the spec before you hand any of this to Claude Code.
+1. ✅ **Branding the launcher — resolved (2026-07-05).** Renamed from `START_STUDYING.bat` to `Install Study Tutor.bat`, matching the "asks permission, then installs" first-run behavior. Updated everywhere it's referenced: `tools/build_ssd.ps1`, `first_run.bat`'s own shortcut target, and the live deployed SSD.
+2. 🔶 **Custom icon — partially resolved.** A real icon (`Rylee_Study_Tutor_desktop_icon.ico`) was chosen and copied onto the SSD at `00_LAUNCH\`, and is already wired into the manual desktop shortcuts on the dev machine. It is **not yet** wired into `first_run.bat`'s auto-generated shortcut (the one created the first time this runs on a genuinely new machine) — that still sets `IconLocation` to `python.exe`. Small follow-up if wanted: point `first_run.bat`'s `$s.IconLocation` at `%SSD_ROOT%\00_LAUNCH\Rylee_Study_Tutor_desktop_icon.ico` instead.
+3. **Auto-update path** — still undecided/deferred. Not built. A v2 feature if ever wanted: a tiny `update.bat` that pulls from a private GitHub release. Not Phase 1.
+4. **Telemetry** — still undecided/deferred. Default remains no telemetry; nothing logs session summaries anywhere Ricky would see them later.
+5. **Multiple SSDs** — still undecided/deferred. Only one SSD has been built/verified. If a backup SSD is wanted, `tools/build_ssd.ps1` would need a `--clone-from` flag to mirror state between two drives.
