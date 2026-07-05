@@ -878,11 +878,67 @@ def apply_runtime_migrations(db: sqlite3.Connection) -> None:
         """,
     )
 
+    # m024: question_images table -- one static diagram image per gradeable
+    # quiz question_id, cached on the SSD (file_path absolute, same
+    # direct-FileResponse pattern as visual_pages/m018). Built for
+    # Mathematics' Paper 02: several question_ids depend on a diagram (bar
+    # graph, coordinate graph, circle diagram, velocity-time graph) whose
+    # DATA the mark scheme's own reasoning needs but that data is nowhere
+    # in the question's text -- confirmed, not assumed, by checking every
+    # such question's mark scheme reasoning against its own stem text (see
+    # KNOWN_CONTENT_GAPS.md's "Mathematics" section). Keyed on chunk_id
+    # (the "-stem" chunk each gradeable question_id already resolves to),
+    # not question_id directly, since chunk_id is the column with a real
+    # UNIQUE constraint (chunks.chunk_id) to hang a foreign key off.
+    # Deliberately does NOT help every diagram-dependent question: a
+    # question whose OWN locked mark_points bundle a physical drawing/
+    # annotation mark (e.g. "indicate the bearing on the diagram") together
+    # with its text-answerable marks stays capped below 100% regardless of
+    # whether the diagram is shown -- that needs re-splitting the mark
+    # scheme itself, a separate fix from serving an image.
+    _run_migration(
+        db, "m024_question_images",
+        "question_images table for diagram-dependent quiz questions",
+        """
+        CREATE TABLE IF NOT EXISTS question_images (
+            chunk_id     TEXT PRIMARY KEY REFERENCES chunks(chunk_id),
+            subject_id   TEXT NOT NULL REFERENCES subjects(subject_id),
+            image_path   TEXT NOT NULL,
+            source_page  INTEGER,
+            added_at     TEXT DEFAULT (datetime('now'))
+        )
+        """,
+    )
+
     # Upload session 1: make sure the SSD staging tree exists for every locked
     # subject. Best-effort -- a missing SSD just logs a warning here and surfaces a
     # clearer error at upload time.
     ensure_staging_dirs(db)
     ensure_visual_dirs(db)
+    ensure_question_image_dirs(db)
+
+
+def ensure_question_image_dirs(db: sqlite3.Connection) -> None:
+    """Create {SSD_ROOT}/08_QUESTION_IMAGES and a subdir per locked subject.
+
+    Best-effort — warns and skips if the SSD is not mounted. Numbered 08
+    since 05_VISUALS, 06_UPLOAD_STAGING, and 07_BACKUPS are already taken.
+    """
+    ssd_root = os.getenv("SSD_ROOT")
+    if not ssd_root:
+        return
+    images_root = Path(ssd_root) / "08_QUESTION_IMAGES"
+    try:
+        images_root.mkdir(parents=True, exist_ok=True)
+        rows = db.execute(
+            "SELECT subject_id FROM subjects WHERE syllabus_locked = 1"
+        ).fetchall()
+        for r in rows:
+            (images_root / r["subject_id"]).mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        logger.warning(
+            "Could not create question-image dirs under %s (%s)", images_root, exc
+        )
 
 
 def ensure_visual_dirs(db: sqlite3.Connection) -> None:
@@ -1293,6 +1349,12 @@ def questions(subject_id: str, request: Request) -> list[dict]:
     text was reconstructed rather than extracted from a PDF (e.g. Economics'
     synthesized specimen stems) is untraceable and must not reach the student
     via this picker either.
+
+    image_url is non-null only for question_ids with a row in
+    question_images (see m024) -- a diagram whose data the mark scheme's
+    reasoning needs but isn't stated in the stem text (e.g. Mathematics'
+    bar/coordinate/circle graphs). Absent for every other question, which
+    is the normal case; the frontend only renders an <img> when this is set.
     """
     rows = request.app.state.db.execute(
         """
@@ -1302,10 +1364,12 @@ def questions(subject_id: str, request: Request) -> list[dict]:
                c.question_num            AS question_num,
                d.paper                   AS paper,
                d.year                    AS year,
-               COUNT(mp.mark_point_id)   AS marks
+               COUNT(mp.mark_point_id)   AS marks,
+               qi.chunk_id               AS image_chunk_id
         FROM   mark_points mp
         JOIN   chunks c ON c.chunk_id = mp.question_id
         JOIN   documents d ON d.doc_id = c.doc_id
+        LEFT JOIN question_images qi ON qi.chunk_id = c.chunk_id
         WHERE  c.subject_id = ?
           AND  c.page IS NOT NULL
         GROUP  BY mp.question_id
@@ -1319,8 +1383,37 @@ def questions(subject_id: str, request: Request) -> list[dict]:
         # paper already carries the year ("Paper 2 - January 2026"), so don't
         # prefix it again -- keep the label free of a duplicated year.
         d["label"] = f"{d['paper']} · Q{d['question_num'] or ''}".strip()
+        image_chunk_id = d.pop("image_chunk_id")
+        d["image_url"] = f"/api/question-image/{image_chunk_id}" if image_chunk_id else None
         out.append(d)
     return out
+
+
+@app.get("/api/question-image/{chunk_id}")
+def question_image(chunk_id: str, request: Request, response: Response):
+    """Serve the diagram image for a gradeable quiz question (see m024).
+
+    Returns the raw image file. 404 if no image is registered for this
+    chunk_id, or if the registered file is missing from the SSD.
+    """
+    row = request.app.state.db.execute(
+        "SELECT image_path FROM question_images WHERE chunk_id = ?",
+        (chunk_id,),
+    ).fetchone()
+    if not row:
+        response.status_code = 404
+        return {"error": "no image registered for this question"}
+
+    image_path = Path(row["image_path"])
+    if not image_path.exists():
+        response.status_code = 404
+        return {"error": "image file missing from SSD"}
+
+    media_type = "image/png" if image_path.suffix.lower() == ".png" else "image/jpeg"
+    return FileResponse(
+        str(image_path), media_type=media_type,
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
 @app.get("/api/questions")
@@ -1349,9 +1442,11 @@ def questions_by_filter(
         "       d.year          AS year,",
         "       SUBSTR(c.chunk_text, 1, 400) AS stem,",
         "       (SELECT COUNT(*) FROM mark_points mp",
-        "          WHERE mp.question_id = c.chunk_id) AS marks_total",
+        "          WHERE mp.question_id = c.chunk_id) AS marks_total,",
+        "       qi.chunk_id     AS image_chunk_id",
         "FROM   chunks c",
         "JOIN   documents d ON d.doc_id = c.doc_id",
+        "LEFT JOIN question_images qi ON qi.chunk_id = c.chunk_id",
         "WHERE  c.subject_id = ?",
         "  AND  d.content_type IN ('past_paper', 'mark_scheme', 'specimen')",
         "  AND  c.question_num IS NOT NULL",
@@ -1373,7 +1468,13 @@ def questions_by_filter(
         params.append(year)
     sql.append("ORDER BY d.year DESC, c.question_num ASC")
     rows = request.app.state.db.execute("\n".join(sql), params).fetchall()
-    return [dict(r) for r in rows]
+    out = []
+    for r in rows:
+        d = dict(r)
+        image_chunk_id = d.pop("image_chunk_id")
+        d["image_url"] = f"/api/question-image/{image_chunk_id}" if image_chunk_id else None
+        out.append(d)
+    return out
 
 
 @app.get("/api/filters")

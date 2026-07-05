@@ -239,6 +239,7 @@ def test_questions_returns_labelled_list(client):
         "paper": "Paper 2 - January 2026",
         "year": 2026,
         "marks": 3,
+        "image_chunk_id": None,
     }
     app_module.app.state.db.execute.return_value.fetchall.return_value = [row]
     res = client.get("/api/questions/Principles_of_Business")
@@ -249,6 +250,7 @@ def test_questions_returns_labelled_list(client):
     assert q["question_id"] == "POB-2026Jan-P2-q1a"   # the key grade.py needs
     assert q["marks"] == 3
     assert q["label"] == "Paper 2 - January 2026 · Q1(a)"  # built for display
+    assert q["image_url"] is None  # no question_images row for this mocked question
 
 
 def test_questions_empty_is_ok(client):

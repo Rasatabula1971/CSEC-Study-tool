@@ -10,6 +10,13 @@ mcq_topic_map: backend/ingest_v2/mcq_topic_maps/principles_of_business.yaml
 # True: the live POB DB has 2447 mark_points populated (Paper 2 grading works).
 paper_2_grading_enabled: true
 known_gaps: []
+# extra_source_roots walked ALONGSIDE source_root. Scoped to just the Textbooks
+# folder (not the whole D: POB tree) to pick up one confirmed-genuine, confirmed-
+# uningested textbook (principles-of-business-for-csec-examinations_compress.pdf,
+# 401 pages, real extractable text, table of contents mirrors the syllabus unit/
+# section structure almost exactly) without sweeping in anything else from D:.
+extra_source_roots:
+  - 'D:\GPT Folder CSEC\Organized_CSEC_2027\POB\Textbooks'
 # v1 ingest walked ONLY 01_SPECIMEN_PAPERS/02_PAST_PAPERS/03_MARK_SCHEMES/04_NOTES.
 # Skip the folders it never touched (00_SYLLABUS, 05_STUDENT_WORK) so re-ingesting
 # POB through v2 matches v1's scope exactly (the test_pob_parity gate).
@@ -21,3 +28,6 @@ skip_patterns:
   - '.venv'
   - '.git'
   - 'App_Upload_Staging'
+  # Confirmed dead download artifact in the same Textbooks folder -- entire file
+  # content is the literal text "File not found !!!" (18 bytes), not a real PDF.
+  - 'toaz.info-*'

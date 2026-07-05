@@ -204,6 +204,298 @@ should be populated as new gaps are found going forward.)*
 
 ---
 
+## Mathematics
+
+### Paper 02 (2025 Specimen) Stage 4, session 1 — text-only questions wired
+
+Source: `Official CXC Mathematics Specimen Papers from Syllabus Bundle.pdf`
+(pages 33–60, Paper 02). All 21 locked `question_id`s were checked against
+this specimen's real question text before stem-wiring. At the time, no
+mechanism existed anywhere in this codebase to attach a diagram/image to a
+quiz question and display it during a session (checked `schema.sql`, every
+`backend/static/*.html` page, and every `app.py` quiz/practice route — the
+only image-adjacent feature, `visual_pages`/`/api/visual/{objective_id}`,
+is a Gemini-generated Learn-panel teaching visual keyed by `objective_id`,
+unrelated to `question_id`/`chunk_id`). 10 question_ids fully self-
+contained in text were wired: Q1(a), Q1(b), Q2(a), Q2(b), Q3(a), Q3(b) [the
+Venn-diagram numbers, and the "15-x"/"12-x" subset expressions the mark
+scheme credits, both follow purely from the stated set sizes — no diagram
+lookup needed], Q4(b), Q6(a), Q6(b), Q7(b). The remaining 11 were deferred
+pending image support.
+
+### Paper 02 Stage 4, session 2 (2026-07-04) — image support built, 8 more wired
+
+Built `question_images` (migration m024, keyed on `chunk_id`), `GET
+/api/question-image/{chunk_id}` (serves the file via `FileResponse`, same
+pattern as `visual_pages`), `image_url` added to both `/api/questions` and
+`/api/questions/{subject_id}`, and a conditional `<img class="question-
+diagram">` in `quiz.html`. Scoped to Mathematics only, not a general
+overhaul. Verified end-to-end in a live browser session, not just via the
+API: selected Q7(a) and Q1(c) in the actual quiz picker and confirmed the
+rendered card shows the diagram image for the former and correctly shows
+NO `<img>` element for the latter.
+
+Rechecking the 11 deferred question_ids against real images (not just
+text) found the "add an image" fix only cleanly unlocks **7** of them —
+the other 4 need something more, or nothing at all:
+
+- **8 wired with a real image**: Q3(c), Q4(a), Q5(b), Q6(c), Q7(a), Q8(a),
+  Q9(b) — full-page renders (2.5x) saved under
+  `{SSD_ROOT}/08_QUESTION_IMAGES/Mathematics/`. Plus **Q1(c)**, which
+  turned out not to need an image at all: rendering the page revealed its
+  "diagram" is plain digital-readout digits ("01 March | 03011 | kWh"),
+  fully transcribable as text once actually looked at rather than assumed
+  to be a real graphic.
+- **Still deferred, needs more than an image**: `MATH-qb5(a)v1` (a
+  compass-and-straightedge construction — no typed answer can ever
+  satisfy it, image or not), `MATH-qb8(b)v1` and `MATH-qb9(a)v1` (each
+  bundles a physical drawing/annotation mark into the SAME locked
+  question_id as its text-answerable marks — e.g. Q8(b)'s "AK1 – angle
+  correctly placed" for indicating a bearing on the diagram — so even
+  with the image shown, a perfect written answer to the gradeable parts
+  still caps below 100%; fixing this needs re-splitting the mark scheme
+  itself at the sub-part level, not more extraction work).
+
+**Real production defect #3, found while sourcing the Q7(a) image (not
+before):** the diagram places point P exactly on the gridline (4, -1)
+(confirmed via a tight zoomed render against the plotted line segments),
+but the already-locked mark scheme's own answer states `OP = (3, -1)`. Q
+and R both check out exactly against the mark scheme — only P is off.
+Ricky confirmed: show the diagram as printed rather than omit or alter it.
+This is NOT treated as newly risky for automated grading: `grade.py`'s
+`_build_user_message` shows the grading model only the student's answer
+and each mark point's bare `point_text` (e.g. `"CAO"`) — never the
+question stem, the diagram, or the mark scheme's stated value — so
+CAO-style grading is already coherence-based rather than exact-match for
+every subject's every question, not something this specific mismatch
+makes newly unreliable. Logged here for a future manual review pass, not
+acted on further.
+
+**Real, non-hypothetical bug found and fixed while wiring the images:**
+Mathematics' specimen `documents` row (reused from an earlier, unrelated
+generic ingestion pass) had `paper=NULL`/`year=NULL`. Unlike the same gap
+on Principles_of_Accounts (cosmetic there — nothing depended on it), here
+it silently broke the quiz page entirely: `GET /api/filters` requires
+`d.paper IS NOT NULL`, so the Paper dropdown never populated and no
+Mathematics question was reachable through the UI, even though all 18
+were correctly locked and independently queryable via SQL. Fixed by
+backfilling `paper='Specimen Paper 02'`, `year=2025` on the existing row,
+and by making `tools/lock_math_specimen_stems.py`'s
+`_ensure_specimen_doc_id()` self-healing (backfills on every run if either
+field is still NULL) so this can't silently regress or recur unnoticed.
+
+### Paper 02 (2025 Specimen) — three confirmed CXC production defects
+
+Found by direct comparison against the rendered specimen page images
+during Stage 4, not extraction artifacts. (Defect #3, the Q7(a) point-P
+mismatch, is written up in full in the "session 2" section above — listed
+here for a single index of all three.)
+
+- **Question 1(a)** prints `(3.29)² – 5.5` in the question paper, but the
+  already-locked mark scheme's own worked answer (3589.7 = 3.5897×10³)
+  only works with `(32.9)²` — confirmed by computing both (3.29² gives
+  ≈17.7, nothing like the mark scheme's answer). A genuine digit
+  transposition in the source PDF, same class of defect as Economics'
+  `qb6(d)` mislabel and Integrated_Science's Q4 mislabel. Ricky confirmed:
+  use 32.9 (matching the mark scheme) in the wired stem, so the question
+  is actually gradeable.
+- **Question 3**'s own printed caption says "Total 9 marks," but summing
+  its own listed part-marks gives 12 (1+1+1+2+2+1+1+3), exactly matching
+  the mark scheme's own printed grand total for Q3 (`3,6,3,12` on page
+  10). The caption itself is stale/wrong in the source PDF — does not
+  affect any gradeable content (it's not something a student answers),
+  so noted here for completeness only, not acted on further.
+- **Question 7(a)** prints point P exactly on the gridline (4, -1), but
+  the mark scheme's own answer states `OP = (3, -1)`. See "session 2"
+  above for the full writeup and the grading-impact analysis.
+
+### Paper 032 (SBA-alternative, pages 25–36 of the Mark Schemes bundle) — deferred
+
+Tried against the same `math_profile` layout Paper 02 uses (2026-07-04)
+and got partway there. Two real, general parser bugs were found and fixed
+along the way (kept — verified not to affect Paper 02's already-locked
+89 rows / 90 marks):
+
+- Paper 032's first sub-part sometimes combines the letter and its roman
+  numeral on ONE line (`"(a) (i)"`) rather than Paper 02's convention of
+  always splitting them onto separate lines — this silently produced ZERO
+  segments for Questions 2 and 3 (their part-tracking state, `cur_part`,
+  never left `None` after the "Question N" reset, since `"(a) (i)"`
+  didn't match the exact bare-letter shape the parser required).
+- An annotation's dash-description can itself word-wrap across further
+  physical lines confined to a narrow right-margin table column
+  (confirmed on Question 2(b)(ii), page 30: `"AK1 – both"` / `"tallies"`
+  / `"correct"` are three physical lines of ONE annotation, interleaved
+  in extraction order with unrelated table-header text at other
+  x-positions). Fixed with an x0-proximity lookahead, gated to `x0 > 300`
+  after an unconditional version produced a false merge: Question 1(a)'s
+  `"CK1 – title given somewhat clear and suitable"` (x0=133.7) sits only
+  1.2pt from an unrelated bullet fragment two answer-components later
+  (x0=134.9) — ordinary left-margin footnote lists and ordinary
+  left-margin prose share the same x-range, so x0 alone can't
+  distinguish them there; the one confirmed wrapping case is specifically
+  a narrow right-hand table column.
+
+Even with both fixes, extraction only reconciled **30 of Paper 032's true
+~60 marks** (Question 1: 16/20, Question 2: 5/20, Question 3: 9/20,
+cross-checked against each question's own printed grand total). The
+remaining gaps are format variants that appear nowhere in Paper 02 and
+would each need their own bespoke handling:
+
+- Bare mark statements with **no CK/AK/R profile code at all** — e.g.
+  Question 1(e)'s `"Reasonable recommendation made including the points
+  outlined above – 2 marks"`.
+- Multi-paragraph cloze/fill-in-the-blank exercises with the answer
+  values interleaved inline mid-paragraph (Question 2(d)'s temperature
+  data-interpretation exercise).
+- A pie-chart/bar-graph criteria format not seen in any Paper 02 question
+  (Questions 2(c), 3(c), 3(e)).
+
+**Deferred, not pursued further.** Paper 032 is CXC's alternative-to-SBA
+paper — the mark scheme grades ONE exemplar solution to an open-ended
+student research project (a chosen title, a chosen data-collection
+method, then analysis of self-collected data), not a fixed question every
+student answers identically, unlike Paper 02. Given the escalating,
+genuinely novel parsing work each additional format variant would need,
+Ricky confirmed stopping here rather than continuing — the same
+treatment Principles_of_Business's Paper 032 already received (left
+entirely unextracted). `tools/mark_scheme_page_ranges.json`'s Mathematics
+entry deliberately leaves `paper_032` without a `"layout"` key so it
+doesn't look complete to a future session revisiting this.
+
+---
+
+## English
+
+### Paper 032 (pages 24-38 of the Mark Schemes bundle) — Stage 2 complete; one genuine content gap found
+
+**Stage 2 (verify) complete (2026-07-04).** Objective mapping redone by
+hand (the content-based keyword fallback only cleared 16/75 — English's
+syllabus objectives are generic skill statements, e.g. "trace the
+development of main and subordinate ideas," that share essentially no
+vocabulary with concrete exam content about a specific topic like single
+fathers or volcanic eruptions, so pure keyword overlap is structurally
+weak for this subject regardless of scoping). 49/75 rows now mapped by
+content judgment; 20 remain `needs_manual_entry=1` (the Question 2(c)
+reconciliation, unaffected by this pass).
+
+**Genuine content gap found — Question 2(a), oral-presentation
+guidelines (6 rows, "any 3 of 6," 3 marks).** All six candidate
+guidelines (vocal behaviours, avoiding monotone, physical behaviours/
+dressing, gestures/posture/facial expressions, eye contact, time
+management) describe ORAL DELIVERY technique — a skill genuinely absent
+from English's syllabus objectives, which cover reading comprehension
+and written/literary composition but have no objective about spoken
+presentation delivery. Searched all 76 objectives directly; none is a
+plausible match (same standard as the POB market-structures and POA
+items-7/9/10 precedents). Flagged `excluded_reason='no_matching_objective'`
+on all 6 rows so Stage 3 locking can proceed for the rest of the paper
+without being blocked by Rule 1 — this 3-mark component of Question 2
+remains permanently ungraded by this system unless a future syllabus
+edition adds a relevant objective. (Question 2(c)'s features/techniques
+rows describe similar oral/presentation-delivery content but are already
+excluded from locking via `needs_manual_entry=1`, so no additional action
+was needed there.)
+
+All Stage 3 pre-lock checks now pass: 0 blocking rows, 0 null source
+pages, 0 unmapped-eligible rows, 0 `point_group_id` collisions. 49
+eligible rows verified and ready to lock; 6 excluded (this gap); 20
+deferred (Question 2(c)).
+
+**Stage 3 (lock) complete (2026-07-04).** `tools/lock_mark_scheme.py
+--subject English --paper paper_032` locked **49 mark_points**. The 6
+excluded rows (this gap) and 20 deferred rows (Question 2(c)) correctly
+stayed out of `mark_points`.
+
+Extracted via a hand-curated script, `tools/extract_english_paper032.py`
+(not the generic `extract_mark_scheme.py` dispatcher — a dry-run against
+it first produced nonsense part-labels, e.g. `Q1g8(a)g2`, confirming this
+document's rubric-prose/dual-column shape doesn't fit that tool's
+assumptions; see `MARK_SCHEME_BUILD_PLAN.md`'s "English" section for the
+full writeup, including why Paper 02, pages 4-22, was NOT attempted —
+its holistic band-descriptor essay rubric is a different, harder problem).
+
+- **Question 2(c) marks total.** The body text prints `"3 + 3 = (6
+  marks)"` for part (c) with no profile label attached. But Question 2's
+  own printed `"Total 15 marks"` line only reconciles as
+  2(a)=3 + 2(b)=3 + 2(c)=9 (not 6) — and the document's own "Profile Marks
+  Summary" table (page 38) independently confirms this: row `2c` lists
+  Profile 2 = `06` AND Profile 3 = `03`, i.e. 9 marks, not 6. A THIRD,
+  fully independent check agrees: the table's grand `Total` row is
+  `[60, 15, 21, 24]` (doc-wide 60 marks, split Profile-1=15 /
+  Profile-2=21 / Profile-3=24) — Profile 2's total (21) only reconciles as
+  1c(6) + 2b(3) + 2c(6) + Q3(6), and Profile 3's total (24) only
+  reconciles as 1b(3) + 2c(3) + Q3(18); both require 2(c) = 9. Three
+  independent reconciliations agreeing on 9 against one outlier inline
+  "(6 marks)" is the same class of confirmed CXC production defect
+  already logged for Economics (`qb6(d)`), Integrated_Science (Q4),
+  Principles_of_Accounts (page 16) and Mathematics (Q1(a)'s `(3.29)²`
+  typo). **Used here: 9 marks, split 6 (Profile 2 — "group/individual
+  features," any 6 of 12 candidate bullets) + 3 (Profile 3 —
+  "techniques," any 3 of 8 candidate bullets).** All 20 of Question 2(c)'s
+  rows are flagged `needs_manual_entry=1` specifically so Ricky's Stage 2
+  pass re-confirms this reconciliation rather than inheriting it silently.
+- **Objective mapping is thin.** English has no S.O. codes in this mark
+  scheme (same as POB/POA/Mathematics), so mapping falls back to the
+  content-based keyword matcher — it only cleared 16 of 75 rows on the
+  first pass. This is expected, not a defect: English's syllabus
+  objectives are organised by Module + skill-profile (Understanding/
+  Analysing/Evaluating and Creating), and this paper's own three named
+  Profiles map naturally to that skill-profile axis but not to any single
+  topic/module — the remaining 59 rows need Ricky's manual assignment in
+  Stage 2, the same as several other subjects' initial passes.
+- **Total marks reconcile exactly** with the reconciled 2(c) value: Q1=15,
+  Q2=15, Q3=30, doc-wide 60 — matching the source's own printed totals at
+  every checkpoint.
+
+### Paper 02 (pages 4-22 of the Mark Schemes bundle) — 102 of 120 marks are structurally not auto-gradeable yet
+
+Extracted via `tools/extract_english_paper02.py`. All three modules
+follow the same shape: a 10-mark short-answer question (Q1/Q3/Q6) that
+decomposes cleanly into atomic content, plus a 30-mark essay-writing
+question (Q2, Q4/5, Q7) marked entirely by holistic, banded rubric
+criteria.
+
+- **18 marks (Q1/Q3/Q6's content-recall parts) are genuinely
+  auto-gradeable** and extracted as real mark_point candidates — same
+  quality bar as Paper 032.
+- **102 marks (all of Q2, Q4/5, Q7, plus the "Use of Language" band in
+  each of Q1/Q3/Q6) are NOT atomic and are NOT force-fit into the
+  boolean `GRADING_SCHEMA`.** These are holistic quality judgments —
+  e.g. Q4/5's "Content and Relevance of Story" criterion is scored on a
+  6-band scale from 0 to 16 with a multi-sentence quality descriptor per
+  band, not a checklist of independent facts. Inventing fake atomic
+  sub-points to force a boolean fit would misrepresent how CXC actually
+  scores essay writing. Every one of these criteria is captured as one
+  row, `needs_manual_entry=1`, with `marks_value` set to its maximum and
+  `point_text` summarizing the band scale — nothing is silently dropped,
+  but none of it can reach `mark_points` (and therefore automated
+  grading) until either a banded-scoring schema extension is designed,
+  or these questions are graded by a human teacher directly from the
+  row's content.
+- This is a genuinely different limitation from the "tiered exclusivity"
+  rows logged elsewhere (a handful of mutually-exclusive rows within an
+  otherwise-normal bulleted scheme) — here the ENTIRE essay-writing
+  question is holistic, by design, because CXC grades English
+  composition on quality bands, not itemized facts. No CXC production
+  defect was found in Paper 02 (unlike Paper 032's Question 2(c)) — every
+  question's rows sum to its own printed "Module Total 40 marks" exactly
+  (Q1=10, Q2=30, Q3=10, Q4/5=30, Q6=10, Q7=30 → 120).
+- Question 6's second part is printed as "(c)" in the source with no
+  "(b)" appearing anywhere in that question — cosmetic only (doesn't
+  affect marks or mapping), same class of production label-numbering
+  slip as other subjects' confirmed defects, noted for completeness.
+
+**Stage 2 (verify) and Stage 3 (lock) complete (2026-07-04).** All 33
+rows mapped by hand using the document's own Module + Profile structure
+(100% mapped, no gaps for this paper). `tools/lock_mark_scheme.py
+--subject English --paper paper_02` locked **15 mark_points** — the 18
+holistic rows correctly stayed out of `mark_points` (deferred, not
+excluded — they remain visible in the review CSV for a future
+banded-scoring decision).
+
+---
+
 ## Other subjects
 
 Not yet reached. Add a new `##` section per subject as their mark scheme

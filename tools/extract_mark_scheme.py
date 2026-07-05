@@ -1948,6 +1948,522 @@ def parse_mark_scheme_syllref(
     return _tab_segments_to_rows(segments, warnings, dry_run=dry_run)
 
 
+# ── Profile-annotation layout (Mathematics) ──────────────────────────────────
+# Mathematics' embedded Paper 02 Key and Mark Scheme (pages 4-24 of the
+# dedicated "Official CXC Mathematics Mark Schemes and Keys from Syllabus
+# Bundle.pdf", NOT the syllabus PDF itself -- same bundle pattern as
+# Information_Technology/Principles_of_Accounts) is a THIRD distinct table
+# shape, confirmed by direct page-by-page reading of pages 4-24 (per this
+# project's own rule: neither IT's SO|Question|Key|Mark table nor
+# Integrated_Science's Syll.-Ref table is assumed to fit here without
+# checking).
+#
+# Each question has a "Profiles / Total" header with CK / AK / R columns
+# (Conceptual Knowledge / Algorithmic Knowledge / Reasoning -- CXC's own
+# profile-dimension abbreviations for Mathematics), and the actual gradeable
+# content is a PROSE FOOTNOTE per criterion, e.g. "CK1 – CAO",
+# "AK1 – multiplying BBD equivalent of TT$1 by 6.45", or occasionally a bare
+# "AK1" / a compound "AK1R1" (one criterion credited in two profile columns
+# at once) with no explanation text at all. A parallel isolated-digit table
+# (a lone "1" or "2" positioned under the CK/AK/R/Total column headers)
+# duplicates the same values for visual table alignment -- it is NOT used
+# as the primary parsing source here (see _math_group_words_into_lines'
+# docstring for why word-level, Y-sorted extraction is used at all).
+#
+# Word-order vs visual order: PyMuPDF's own get_text() stream does NOT
+# preserve top-to-bottom visual order for this PDF -- confirmed on page 5,
+# where "R1 – in standard form" (visually BELOW "CK1 – CAO") is emitted
+# BEFORE it in the flat text stream, because the two footnotes are
+# separate text runs that get flushed in a different order than their
+# visual Y-position. Every other layout in this module (prose, tabular,
+# syllref) can safely iterate get_text()'s own line order; this one cannot,
+# so it groups PyMuPDF words by their own (block, line) index (reliable at
+# the within-line level) and then explicitly re-sorts the resulting lines
+# by (page, y) before tokenising -- see _math_group_words_into_lines.
+#
+# Attribution granularity is the LETTERED PART ("(a)", "(b)", "(c)"), never
+# the roman sub-part ("(a)(i)" vs "(a)(ii)") -- confirmed necessary, not
+# just simpler: some footnote blocks genuinely span more than one roman
+# sub-part with no reliable way to split them (e.g. Question 9(a)'s block on
+# page 23 -- "CK1 / R1 / CK1 / AK2 / AK1 – computation/method/process /
+# R1 – correct numerator / CK1 – CAO", 7 annotations covering BOTH (a)(i)'s
+# graph criteria and (a)(ii)'s probability calculation, appearing as one
+# trailing block well after both romans' own content -- Y-position alone
+# cannot resolve which annotation belongs to which roman without guessing).
+# CXC's own mark scheme frequently groups its footnotes this way even for
+# single-roman-per-annotation cases (e.g. Question 1(c)'s footnote block on
+# page 6 covers BOTH (c)(i) and (c)(ii) as one list) -- part-level
+# attribution matches the source's own grouping far more often than it
+# loses roman-level detail.
+#
+# A "Specific Objectives: 1.1.3., 1.1.9., ..." line appears once per
+# question (never per part), giving REAL S.O. codes -- confirmed to match
+# this subject's own objective_id scheme directly (Mathematics uses
+# 3-part dotted ids, e.g. MATH-2.3.17, module.section.objective -- unlike
+# Economics/Principles_of_Business's 2-part ids). so_codes is therefore
+# populated at question granularity for every row in that question, the
+# same coarseness Economics already uses (one "S.O:" header per question,
+# not per part) -- not a new precedent.
+#
+# A bare annotation with no "– description" (e.g. a lone "AK1") has no
+# describable point_text beyond the profile code itself -- Rule 2 forbids
+# inventing content the source doesn't state, so these are written with a
+# "[REVIEW NEEDED: ...]" point_text and needs_manual_entry=1 rather than a
+# guessed description, exactly mirroring parse_mark_scheme's own
+# flagged-for-review tier. A compound annotation (e.g. "AK1R1", one
+# criterion credited across two profile columns) is ALSO flagged for
+# manual entry even when it carries a description, since collapsing two
+# profile dimensions into one row is a judgement call worth a human check.
+#
+# Two further defects were found by visually reading pages 15, 18, and 23
+# after the first extraction (not from CSV/DB-side counting -- exactly the
+# case the Verification Protocol's Rule 1 exists for: the first pass had
+# zero collisions and zero unmapped ids, and was still wrong):
+#
+# (1) A CXC "OR" alternate-method block can repeat its own copy of the SAME
+#     annotations already awarded by the first method -- confirmed on
+#     Question 6(a)(i), page 15: two full derivations of the same equation
+#     each carry their own "AK1"/"CK1", but the page's own printed profile
+#     tally (CK2 AK2 R0 Total4 for the whole of part (a)) proves only ONE
+#     of the two derivations' marks counts, not both. Naive annotation
+#     counting summed 6 marks for part (a) where the source states 4. A
+#     general "suppress everything after OR until the next boundary" rule
+#     was tried and REJECTED: Question 7(a)(ii), page 18, ALSO contains an
+#     "OR" block, but its annotations are consolidated into one trailing
+#     footnote list placed after both methods (never duplicated per
+#     method) -- and that footnote list's own internal line order is
+#     ALSO not reliably Y-sorted relative to the "OR" marker (the same
+#     PyMuPDF block-flush quirk documented in the module note above), so a
+#     stateful "after OR" flag silently ate one of Question 7's four
+#     genuine, non-duplicate annotations in testing. Fixed instead by a
+#     small, explicit, hand-verified exclusion (_MATH_OR_DUPLICATE_ANNOTATIONS
+#     below) naming exactly the 2 confirmed duplicate segments on Question
+#     6(a) -- the same "narrow, hand-checked list, not a general rule"
+#     discipline used elsewhere in this pipeline (e.g. Principles_of_
+#     Accounts' `_SCENARIO_BLEED_FIXES`) precisely because the general
+#     shape can't be told apart from the safe case without guessing.
+# (2) A criterion can be stated as its own short descriptive line
+#     ("Labels – both labels correct, 1 mark") with the profile+count label
+#     ("CK1") as a SEPARATE trailing text run rather than sharing one line
+#     ("CK1 – CAO") -- confirmed on Question 9(a)(i), page 23 (the
+#     graph-marking criteria: Labels/Plotted points/Scale/Smooth curve).
+#     This produced 4 bare, undescribed annotations even though real
+#     descriptive text sits right there on the page. Fixed by pairing a
+#     bare annotation with the immediately preceding content line when
+#     that line matches CXC's own "<criterion> – <detail>, N mark(s)"
+#     phrasing -- the criterion text before the dash becomes point_text
+#     and the row is no longer flagged.
+# (3) The digit suffixed to a profile code is not always a mark COUNT --
+#     confirmed on the same Question 9(a)(i) block: "AK2" sits beside
+#     "Plotted points – every 3 points plotted correctly, 1 mark", and the
+#     page's own printed profile tally for the whole of part (a)
+#     (CK3 AK2 R2 Total7) only reconciles if that criterion is worth 1
+#     mark, not 2 -- "AK2" is CXC's ordinal label ("the 2nd AK mark in this
+#     question"), not "AK, 2 marks", and every other multi-digit-subscript
+#     annotation in this Paper 02 is a genuine mark count (there is no
+#     general rule that distinguishes the two from the subscript alone).
+#     Whenever the criterion-line pairing in (2) succeeds, the criterion's
+#     own explicit "N mark(s)" text is authoritative and overrides the
+#     subscript-derived count -- prose stating a mark value outranks a
+#     compact notation whose meaning has just been shown to vary.
+_RE_MATH_QUESTION = re.compile(r"^Question\s+(\d+)", re.IGNORECASE)
+_RE_MATH_PART_ONLY = re.compile(r"^\(([a-z])\)$")
+# Paper 032's first sub-part sometimes combines the letter and its roman
+# numeral on ONE line ("(a) (i)") rather than Paper 02's convention of
+# always splitting them onto separate lines -- confirmed on Question 2 and
+# Question 3, both of which silently produced ZERO segments before this
+# was added, because "(a) (i)" doesn't match the exact bare-letter shape
+# _RE_MATH_PART_ONLY requires and fell through to "content", leaving
+# cur_part permanently None (reset by the preceding "Question N" line) for
+# the whole question.
+_RE_MATH_PART_WITH_ROMAN = re.compile(r"^\(([a-z])\)\s*\([ivxlIVXL]+\)$")
+_RE_MATH_OR_MARKER = re.compile(r"^OR$", re.IGNORECASE)
+_RE_MATH_ANNOTATION = re.compile(
+    r"^(?:(?:CK|AK|R)\d+\s*)+(?:[–—-]\s*(.+))?$"
+)
+_RE_MATH_ANNOTATION_TOKEN = re.compile(r"(CK|AK|R)(\d+)")
+_RE_MATH_CRITERION_LINE = re.compile(
+    r"^(?P<category>.+?)\s*[–—-]\s*(?:(?P<detail>.+?)\s*,\s*)?(?P<count>\d+)\s*marks?\.?$",
+    re.IGNORECASE,
+)
+_RE_MATH_SO_LIST = re.compile(r"^Specific Objectives?:\s*(.+)$", re.IGNORECASE)
+_RE_MATH_SO_CODE = re.compile(r"^\d+\.\d+\.\d+$")
+_RE_MATH_DOC_CODE = re.compile(r"^0\d{6,}/")
+_RE_MATH_SECTION = re.compile(r"^section\s+[ivx]+$", re.IGNORECASE)
+_RE_MATH_MODULE = re.compile(r"^module\s+\d+", re.IGNORECASE)
+_RE_MATH_TOTAL_SECTION = re.compile(r"^total section", re.IGNORECASE)
+_RE_MATH_BARE_NUMBER = re.compile(r"^-?\d+(\.\d+)?$")
+_MATH_BOILERPLATE_EXACT = {
+    "mathematics", "paper 02 – general proficiency", "key and mark scheme",
+    "profiles", "total", "ck ak r", "ck", "ak", "r",
+    "caribbean secondary education certificate®", "examination",
+    "caribbean examinations council",
+}
+# Confirmed by direct comparison against page 15's printed profile tally
+# (CK2 AK2 R0 Total4 for the whole of Question 6 part (a)): the "OR"
+# alternate-derivation block restates its own copy of the AK/CK marks the
+# first method already earns, rather than adding new ones. Keyed on
+# (question_num, part, profile, text) exactly as extracted -- the bare
+# "" text for the undescribed CK1 restatement is the literal extracted
+# value, not a placeholder. See the "Two further defects" module note
+# above for why this is a narrow exclusion rather than a general rule.
+_MATH_OR_DUPLICATE_ANNOTATIONS = {
+    ("6", "a", "AK", "computation/method/process"),
+    ("6", "a", "CK", ""),
+}
+
+
+def _math_group_words_into_lines(pdf_path: str, start_page: int, end_page: int) -> list[dict]:
+    """Group PyMuPDF word boxes into visual lines, then sort those lines by
+    (page, y-row-bucket, x0) -- see the module note above for why sorting
+    is required at all (PyMuPDF's own text-stream order is NOT visual
+    order for this PDF).
+
+    Grouping by PyMuPDF's own (block_no, line_no) index (words 6th/7th
+    tuple elements) is reliable at the within-line level -- confirmed
+    directly: "R1", "–", "in", "standard", "form" all share one
+    (block, line) key, as do "CK1", "–", "CAO" for the adjacent footnote --
+    only the ordering of different (block, line) groups relative to each
+    other is unreliable, which the sort fixes.
+
+    A plain sort on raw y alone is not quite enough: a profile label and
+    its own criterion text can sit on the SAME visual row (a wide table
+    row with the label off to the right) with y-values only a fraction of
+    a point apart, and which one PyMuPDF's extraction happens to report
+    first is effectively noise at that scale -- confirmed on page 23,
+    where "CK1" (y=283.3) sorts fractionally BEFORE its own criterion
+    "Smooth curve – 1 mark" (y=283.8), and "AK2" (y=246.7) sorts fractionally
+    before the wrapped tail "correctly, 1 mark" (y=246.8) of ITS criterion.
+    Clustering same-row items (rather than a fixed-size y bucket) before
+    sorting groups them together and lets x0 (left-to-right reading order)
+    break the tie correctly, without disturbing genuinely different rows.
+    A fixed-size bucket (e.g. round(y/3)) was tried and rejected: a pair
+    3pt apart can straddle a bucket boundary by coincidence of absolute
+    position (confirmed: y=283.3/283.8 rounded to DIFFERENT buckets,
+    94 vs 95, despite being 0.5pt apart) and land back in stream order.
+    Clustering measures the gap to the PREVIOUS item in y-sorted order
+    instead, which has no absolute-position boundary to straddle.
+    """
+    doc = fitz.open(pdf_path)
+    lines: list[dict] = []
+    for i in range(start_page - 1, min(end_page, len(doc))):
+        page_num = i + 1
+        words = doc[i].get_text("words")
+        by_line: dict[tuple, list] = {}
+        for w in words:
+            by_line.setdefault((w[5], w[6]), []).append(w)
+        for ws in by_line.values():
+            ws.sort(key=lambda w: w[0])
+            text = " ".join(w[4] for w in ws).strip()
+            if not text:
+                continue
+            lines.append({
+                "page": page_num,
+                "y": min(w[1] for w in ws),
+                "x0": min(w[0] for w in ws),
+                "text": text,
+            })
+    lines.sort(key=lambda l: (l["page"], l["y"]))
+    row_id = 0
+    for idx, ln in enumerate(lines):
+        if idx > 0:
+            prev = lines[idx - 1]
+            if ln["page"] != prev["page"] or ln["y"] - prev["y"] > 3:
+                row_id += 1
+        ln["_row"] = row_id
+    lines.sort(key=lambda l: (l["page"], l["_row"], l["x0"]))
+    for ln in lines:
+        del ln["_row"]
+    return lines
+
+
+def _math_parse_so_list(text: str) -> list[str]:
+    """Parse 'Specific Objectives: 1.1.3., 1.1.9., 1.1.12.' into
+    ['1.1.3', '1.1.9', '1.1.12'] -- Mathematics' 3-part dotted codes match
+    this subject's objective_id scheme directly (module.section.objective),
+    unlike parse_so_codes()'s 2-part-only pattern (built for Economics/
+    Principles_of_Business), so a dedicated parser is used rather than
+    reusing that one against a format it would silently reject.
+    """
+    codes = []
+    for token in re.split(r"[,\s]+", text.strip()):
+        token = token.strip().rstrip(".")
+        if _RE_MATH_SO_CODE.match(token):
+            codes.append(token)
+    return codes
+
+
+def _math_build_segments(lines: list[dict]) -> tuple[list[dict], dict[str, list[str]]]:
+    """Turn Y-sorted lines into a flat list of annotation segments plus a
+    per-question so_codes lookup (built as a separate pass-independent dict
+    rather than attached inline, since a question's "Specific Objectives"
+    line can appear before OR after some of its own annotation lines in
+    Y-order -- see the module note on attribution).
+
+    Each segment: {question_num, part, profile, marks_value, text,
+    source_page, compound, content}. "content" carries the part's own
+    accumulated worked-solution text up to this point, used as raw_excerpt
+    context for rows whose annotation has no description of its own.
+
+    A bare single-letter parenthesised line ("(a)", "(i)", "(v)") is
+    genuinely ambiguous on its own -- 'i' and 'v' are valid CXC part
+    letters AND valid roman-numeral sub-part markers. Resolved the same way
+    the tabular/syllref layouts resolve label ambiguity: parts are always
+    assigned in strict alphabetical sequence starting at 'a' within a
+    question, so a bare letter is only accepted as a NEW part when it
+    matches the next expected letter; anything else (almost always a roman
+    sub-part like "(i)"/"(ii)"/"(iii)") is treated as a sub-label and does
+    NOT change the current part -- confirmed necessary: without this guard,
+    "(i)" and "(v)" were mis-read as fresh parts named "i"/"v", splitting
+    Question 1(b)(i)'s and 5(b)(ii)'s annotations away from their real
+    parent part.
+    """
+    segments: list[dict] = []
+    so_by_question: dict[str, list[str]] = {}
+    part_content: dict[tuple, list[str]] = {}
+    # Lines accumulated since the LAST annotation consumed them -- separate
+    # from part_content (which never clears, and backs raw_excerpt for the
+    # whole part). Cleared after every annotation so each one only pairs
+    # with the criterion text that appeared between it and the previous
+    # annotation, never a stale match from an earlier criterion in the
+    # same part. Joined (not just the single last line) because a long
+    # criterion description word-wraps onto a second physical line whose
+    # own Y-position can sort AFTER the trailing profile label that closes
+    # it -- confirmed on Question 9(a)(i), page 23: "Plotted points – every
+    # 3 points plotted" / "correctly, 1 mark" / "AK2" sort in exactly that
+    # order, so a single-line lookback misses the "correctly, 1 mark" tail
+    # entirely and never matches the criterion pattern.
+    desc_buffer: dict[tuple, list[str]] = {}
+    # Lines already absorbed as a wrapped-annotation continuation (see the
+    # lookahead below) -- skipped when the main loop reaches them so they
+    # are not ALSO appended as generic content.
+    consumed: set[int] = set()
+
+    cur_q: str | None = None
+    cur_part: str | None = None
+    expected_letter = "a"
+
+    idx = 0
+    n_lines = len(lines)
+    while idx < n_lines:
+        if idx in consumed:
+            idx += 1
+            continue
+        line = lines[idx]
+        text, page, x0 = line["text"], line["page"], line["x0"]
+        low = text.lower()
+
+        if low in _MATH_BOILERPLATE_EXACT or _RE_MATH_DOC_CODE.match(text) \
+                or _RE_MATH_SECTION.match(text) or _RE_MATH_MODULE.match(text) \
+                or _RE_MATH_TOTAL_SECTION.match(low):
+            idx += 1
+            continue
+
+        m = _RE_MATH_QUESTION.match(text)
+        if m:
+            if m.group(1) != cur_q:
+                expected_letter = "a"
+            cur_q = m.group(1)
+            cur_part = None
+            idx += 1
+            continue
+        if cur_q is None:
+            idx += 1
+            continue  # front matter / Paper 01 pages before the first "Question N"
+
+        m = _RE_MATH_PART_ONLY.match(text) or _RE_MATH_PART_WITH_ROMAN.match(text)
+        if m and m.group(1) == expected_letter:
+            cur_part = m.group(1)
+            expected_letter = chr(ord(expected_letter) + 1)
+            idx += 1
+            continue
+
+        if _RE_MATH_OR_MARKER.match(text):
+            idx += 1
+            continue  # see module note: bare "OR" is not gradeable content
+
+        m = _RE_MATH_SO_LIST.match(text)
+        if m:
+            so_by_question[cur_q] = _math_parse_so_list(m.group(1))
+            idx += 1
+            continue
+
+        if _RE_MATH_BARE_NUMBER.match(text):
+            idx += 1
+            continue  # an isolated CK/AK/R/Total table-cell digit -- see module note
+
+        m = _RE_MATH_ANNOTATION.match(text)
+        if m and cur_part is not None:
+            tokens = _RE_MATH_ANNOTATION_TOKEN.findall(text)
+            profile = ",".join(t[0] for t in tokens)
+            marks_value = sum(int(t[1]) for t in tokens)
+            desc = (m.group(1) or "").strip()
+            if (cur_q, cur_part, profile, desc) in _MATH_OR_DUPLICATE_ANNOTATIONS:
+                desc_buffer[(cur_q, cur_part)] = []
+                idx += 1
+                continue
+            compound = len(tokens) > 1
+            if desc and x0 > 300:
+                # A dash-description can itself word-wrap onto further
+                # physical lines confined to the SAME narrow annotation
+                # column (identical x0, tolerance 1.5pt -- confirmed tight
+                # enough to never merge two adjacent, genuinely separate
+                # annotations, which sit 3pt+ apart in every confirmed
+                # case) -- confirmed on Paper 032, Question 2(b)(ii), page
+                # 30: "AK1 – both" / "tallies" / "correct" are three
+                # physical lines of ONE annotation, interleaved in the
+                # extracted line order with unrelated table-header text
+                # ("Tally", "f × x", "(°C)") at other x-positions. Scanned
+                # forward (not just the next line) and skipped over,
+                # since those interleaved lines belong to a different
+                # column, not a break in this annotation's own column.
+                #
+                # Gated to x0 > 300 (a right-margin annotation column,
+                # clearly separate from the main content flow) after this
+                # was tried unconditionally and produced a false merge:
+                # Question 1(a)'s "CK1 – title given somewhat clear and
+                # suitable" (x0=133.7) sits only 1.2pt from an unrelated
+                # bullet fragment two answer-components later
+                # ("getting/collecting the information.", x0=134.9) --
+                # ordinary left-margin footnote lists and ordinary
+                # left-margin prose share the same x-range, so x0 alone
+                # cannot distinguish them there. The one confirmed
+                # wrapping case is specifically a narrow right-hand table
+                # column; left-margin annotations never wrap across lines
+                # in any subject built so far, so gating removes the false
+                # -merge risk without losing the fix it was added for.
+                j = idx + 1
+                scanned = 0
+                while j < n_lines and scanned < 20:
+                    nxt = lines[j]
+                    if abs(nxt["x0"] - x0) <= 1.5:
+                        nxt_text = nxt["text"]
+                        if (_RE_MATH_ANNOTATION.match(nxt_text)
+                                or _RE_MATH_PART_ONLY.match(nxt_text)
+                                or _RE_MATH_PART_WITH_ROMAN.match(nxt_text)
+                                or _RE_MATH_QUESTION.match(nxt_text)
+                                or _RE_MATH_SO_LIST.match(nxt_text)
+                                or _RE_MATH_BARE_NUMBER.match(nxt_text)):
+                            break
+                        desc = f"{desc} {nxt_text}".strip()
+                        consumed.add(j)
+                    j += 1
+                    scanned += 1
+            else:
+                # A criterion can be its own line ("Labels – both labels
+                # correct, 1 mark") with the profile+count as a SEPARATE
+                # trailing text run -- see module note. Use the criterion
+                # detail (or the category, if the line has no separate
+                # detail -- e.g. "Smooth curve – 1 mark") rather than
+                # flagging a real, sourced description as missing.
+                buffered = " ".join(desc_buffer.get((cur_q, cur_part), []))
+                crit = _RE_MATH_CRITERION_LINE.match(buffered)
+                if crit:
+                    desc = (crit.group("detail") or crit.group("category")).strip()
+                    # The criterion's own explicit "N mark(s)" text is
+                    # authoritative over the subscript digit -- see module
+                    # note (3): a subscript can be an ordinal, not a count.
+                    marks_value = int(crit.group("count"))
+            desc_buffer[(cur_q, cur_part)] = []
+            segments.append({
+                "question_num": cur_q,
+                "part": cur_part,
+                "profile": profile,
+                "marks_value": marks_value,
+                "text": desc,
+                "source_page": page,
+                "compound": compound,
+                "content": " ".join(part_content.get((cur_q, cur_part), []))[:200],
+            })
+            idx += 1
+            continue
+
+        if cur_part is not None:
+            part_content.setdefault((cur_q, cur_part), []).append(text)
+            desc_buffer.setdefault((cur_q, cur_part), []).append(text)
+        idx += 1
+
+    return segments, so_by_question
+
+
+def _math_segments_to_rows(segments: list[dict], so_by_question: dict[str, list[str]]) -> list[dict]:
+    """Convert profile-annotation segments into CSV row dicts. Each segment
+    is already one atomic, gradeable criterion (unlike the tabular/syllref
+    layouts' segments, which can bundle several bulleted points needing
+    further splitting) -- so this assembles rows directly rather than
+    reusing _tab_segments_to_rows' bullet-splitting/LLM-fallback pipeline,
+    which would misfire against short criterion text like "CAO".
+    """
+    rows: list[dict] = []
+    block_id_by_q: dict[str, int] = {}
+    block_id_counter = 0
+    part_occurrence_counter: dict[tuple, int] = {}
+    point_order_counter: dict[tuple, int] = {}
+
+    for seg in segments:
+        q_num = seg["question_num"]
+        if q_num not in block_id_by_q:
+            block_id_counter += 1
+            block_id_by_q[q_num] = block_id_counter
+        q_block_id = block_id_by_q[q_num]
+
+        part_label = f"({seg['part']})"
+        occ_key = (q_block_id, part_label)
+        part_occurrence_counter.setdefault(occ_key, 1)
+        part_occ = part_occurrence_counter[occ_key]
+
+        order_key = (q_block_id, part_label, part_occ)
+        point_order_counter[order_key] = point_order_counter.get(order_key, 0) + 1
+        point_order = point_order_counter[order_key]
+
+        so_codes = so_by_question.get(q_num, [])
+        needs_manual = "1" if (seg["compound"] or not seg["text"]) else "0"
+        point_text = seg["text"] if seg["text"] else (
+            f"[REVIEW NEEDED: {seg['profile']} mark, no description in source "
+            f"-- verify against page {seg['source_page']}]"
+        )
+        raw_excerpt = seg["content"] or point_text
+
+        rows.append({
+            "question_num": q_num,
+            "question_group": 1,
+            "question_block_id": q_block_id,
+            "question_part": part_label,
+            "part_occurrence": part_occ,
+            "so_codes": ",".join(so_codes),
+            "point_text": point_text,
+            "marks_value": seg["marks_value"],
+            "mark_group_id": "",
+            "group_max_marks": None,
+            "point_order": point_order,
+            "profile": seg["profile"],
+            "source_page": seg["source_page"],
+            "raw_excerpt": raw_excerpt,
+            "mapped_objective_id": "",
+            "verified": 0,
+            "parser_artifact": "0",
+            "excluded_reason": "",
+            "needs_manual_entry": needs_manual,
+        })
+
+    return rows
+
+
+def parse_mark_scheme_math_profile(
+    pdf_path: str, start_page: int, end_page: int, *, dry_run: bool = False,
+) -> list[dict]:
+    """Parse Mathematics' CK/AK/R profile-annotation layout -- see the
+    module note above _RE_MATH_QUESTION for the full format description and
+    why it needs word-coordinate (not text-stream-order) extraction.
+    """
+    if not _FITZ_AVAILABLE:
+        sys.exit("ERROR: PyMuPDF not installed. Run: pip install pymupdf")
+
+    lines = _math_group_words_into_lines(pdf_path, start_page, end_page)
+    segments, so_by_question = _math_build_segments(lines)
+    return _math_segments_to_rows(segments, so_by_question)
+
+
 # ── Resolve objective_ids ────────────────────────────────────────────────────
 def fill_objective_ids(rows: list[dict], db: sqlite3.Connection, subject_id: str) -> None:
     """Mutate rows in-place to populate mapped_objective_id.
@@ -2302,6 +2818,8 @@ def main() -> None:
         rows = parse_mark_scheme_tabular(pdf, start_page, end_page, dry_run=args.dry_run)
     elif layout == "syllref_table":
         rows = parse_mark_scheme_syllref(pdf, start_page, end_page, dry_run=args.dry_run)
+    elif layout == "math_profile":
+        rows = parse_mark_scheme_math_profile(pdf, start_page, end_page, dry_run=args.dry_run)
     else:
         rows = parse_mark_scheme(pdf, start_page, end_page, dry_run=args.dry_run)
 

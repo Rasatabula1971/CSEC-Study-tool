@@ -56,12 +56,33 @@
     .mode-pill:focus-visible { outline: 2px solid var(--accent-blue); outline-offset: 2px; }
     .mode-pill.active { background: var(--accent-blue); color: var(--accent-blue-text); }
 
+    /* Collapsed picker summary -- shown instead of the full selector controls
+       once a question is loaded, to give the question+diagram more of the
+       window without scrolling. */
+    .selector-bar.collapsed .mode-toggle,
+    .selector-bar.collapsed .selector-row-top,
+    .selector-bar.collapsed .selector-row-bottom { display: none; }
+    .selector-summary {
+      display: none; align-items: center; justify-content: space-between; gap: 12px;
+      max-width: var(--content-max); margin: 0 auto; padding: var(--space-3) var(--space-4);
+    }
+    .selector-bar.collapsed .selector-summary { display: flex; }
+    .selector-summary-text { font-family: var(--font-mono); font-size: 12px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .selector-summary-change {
+      flex-shrink: 0; background: transparent; border: 1px solid var(--border-card);
+      color: var(--accent-blue); font-size: 12px; font-weight: 600;
+      padding: 5px 12px; border-radius: 7px; cursor: pointer;
+    }
+    .selector-summary-change:hover { border-color: var(--accent-blue); }
+
     /* Question card + answer box — identical to Study's */
     .content-area { flex: 1; overflow-y: auto; }
     .content-inner { max-width: 680px; margin: 0 auto; width: 100%; padding: 22px; display: flex; flex-direction: column; gap: 18px; }
     .section-label { font-family: var(--font-mono); font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.08em; margin-bottom: 8px; }
     .question-card { background: var(--accent-blue-soft-bg); border: 1px solid var(--accent-blue-soft-border); border-radius: 12px; padding: 16px 18px; }
     .question-stem { font-size: 15px; line-height: 1.6; color: var(--text-body); }
+    .question-diagram { display: block; max-width: 100%; max-height: 46vh; width: auto; height: auto; margin: 12px auto 0; border: 1px solid var(--border-color, #ddd); border-radius: 6px; cursor: zoom-in; }
+    .question-diagram.expanded { max-height: none; cursor: zoom-out; }
     .question-card-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
     .question-card-meta { display: flex; gap: 6px; flex-wrap: wrap; }
     .question-meta-tag { font-family: var(--font-mono); font-size: 11px; padding: 2px 7px; border-radius: 5px; background: rgba(255,255,255,0.06); color: var(--text-secondary); }
@@ -153,7 +174,11 @@
     </div>
   </header>
 
-  <div class="selector-bar">
+  <div class="selector-bar" id="selectorBar">
+    <div class="selector-summary" id="selectorSummary">
+      <span class="selector-summary-text" id="selectorSummaryText"></span>
+      <button type="button" class="selector-summary-change" id="changeQuestionBtn">Change question</button>
+    </div>
     <div class="mode-toggle" role="tablist" aria-label="Quiz mode">
       <button type="button" class="mode-pill active" id="modePastPaper" role="tab" aria-selected="true">Past Paper</button>
       <button type="button" class="mode-pill" id="modePractice" role="tab" aria-selected="false">Syllabus Practice</button>
@@ -260,6 +285,10 @@
     questionId:null,questionStem:'',marksTotal:0,
     isLoading:false,isGrading:false,allQuestions:[],allSections:[]};
 
+  const selectorBar=document.getElementById('selectorBar');
+  const selectorSummary=document.getElementById('selectorSummary');
+  const selectorSummaryText=document.getElementById('selectorSummaryText');
+  const changeQuestionBtn=document.getElementById('changeQuestionBtn');
   const modePastPaper=document.getElementById('modePastPaper');
   const modePractice=document.getElementById('modePractice');
   const questionSection=document.getElementById('questionSection');
@@ -376,6 +405,7 @@
       o.dataset.year=q.year??'';
       o.dataset.paper=q.paper??'';
       o.dataset.qnum=q.question_num??'';
+      o.dataset.image=q.image_url??'';
       o.textContent=`${q.paper} · Q${q.question_num}${q.marks_total?` (${q.marks_total} marks)`:''}`;
       questionSelect.appendChild(o);
     });
@@ -497,13 +527,23 @@
     updateLoadBtn();
   }
 
-  function showQuestion({questionId,stem,paper,qnum,marks}){
+  function collapseSelectorBar(summaryText){
+    selectorSummaryText.textContent=summaryText;
+    selectorBar.classList.add('collapsed');
+  }
+  function expandSelectorBar(){
+    selectorBar.classList.remove('collapsed');
+  }
+  changeQuestionBtn.addEventListener('click',expandSelectorBar);
+
+  function showQuestion({questionId,stem,paper,qnum,marks,imageUrl}){
     state.questionId=questionId;
     state.questionStem=stem||'';
     state.marksTotal=marks||0;
     // Past-paper qnums start with a digit ("1(a)") so prefix "Q"; the practice
     // label ("Practice") is shown as-is.
     const qLabel=/^\d/.test(String(qnum||''))?`Q${qnum}`:String(qnum||'');
+    collapseSelectorBar(qLabel?`${paper} · ${qLabel}`:paper);
     questionCard.innerHTML=`
       <div class="question-card-header">
         <div class="question-card-meta">
@@ -512,7 +552,10 @@
         </div>
         ${state.marksTotal?`<span class="marks-badge">${state.marksTotal} mark${state.marksTotal!==1?'s':''}</span>`:''}
       </div>
-      <div class="question-stem">${escapeHtml(state.questionStem)}</div>`;
+      <div class="question-stem">${escapeHtml(state.questionStem)}</div>
+      ${imageUrl?`<img class="question-diagram" src="${escapeHtml(imageUrl)}" alt="Diagram for this question">`:''}`;
+    const diagramImg=questionCard.querySelector('.question-diagram');
+    if(diagramImg)diagramImg.addEventListener('click',()=>diagramImg.classList.toggle('expanded'));
     questionCard.style.animation='none';
     requestAnimationFrame(()=>{questionCard.style.animation='';});
     answerTextarea.disabled=false;
@@ -524,11 +567,13 @@
   function renderQuestionCard(opt){
     showQuestion({questionId:opt.value,stem:opt.dataset.stem||'',
       paper:opt.dataset.paper,qnum:opt.dataset.qnum,
-      marks:parseInt(opt.dataset.marks,10)||0});
+      marks:parseInt(opt.dataset.marks,10)||0,
+      imageUrl:opt.dataset.image||''});
   }
 
   function resetQuestionCard(){
     state.questionId=null;state.questionStem='';state.marksTotal=0;
+    expandSelectorBar();
     questionCard.innerHTML=`
       <div class="question-empty">
         <div class="question-empty-icon">
@@ -606,7 +651,7 @@
     }finally{state.isGrading=false;stopGradeStatus();submitBtnLabel.textContent='Submit Answer';updateSubmitBtn();}
   }
 
-  function tryAnother(){answerTextarea.value='';updateWordCount();hideGrade();hideError();updateSubmitBtn();answerTextarea.focus();document.querySelector('.content-area').scrollTop=0;}
+  function tryAnother(){answerTextarea.value='';updateWordCount();hideGrade();hideError();updateSubmitBtn();expandSelectorBar();answerTextarea.focus();document.querySelector('.content-area').scrollTop=0;}
 
   // Populate the header subject dropdown and honour the sticky subject
   // (/api/state/subject), same as Study. Loads that subject's filters on init.

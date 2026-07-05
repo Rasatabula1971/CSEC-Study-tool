@@ -5,7 +5,13 @@ syllabus_csv: backend/ingest_v2/syllabus_csvs/information_technology.csv
 mcq_topic_map: backend/ingest_v2/mcq_topic_maps/information_technology.yaml
 paper_2_grading_enabled: false  # set true only if real mark schemes exist
 # Bridge/Supplemental .docx count for IT: 0 (none staged in App_Upload_Staging)
-# -- no extra_source_roots needed.
+# -- no extra_source_roots needed. Confirmed again 2026-07: E:\...\
+# Information_Technology\02_PAST_PAPERS (47 files) is a byte-identical copy of
+# content already reachable under source_root (D:\...\Past Papers\Caribbean AI\
+# + \Kerwin Springer\ -- verified via SHA256 hash match, all 47/47), so it adds
+# no unique content. The real net-new past-paper/notes content (40 past-paper
+# files + 6 notes files) already sits under the unmodified D: source_root and
+# needs no manifest change at all -- it was simply never ingested yet.
 enable_office_adapter: false
 # 107 .md notes in Notes/ (CSEC Hub, Caribbean AI, Supplemental) -- must be enabled.
 enable_markdown_adapter: true
@@ -17,3 +23,12 @@ skip_patterns:
   - '.venv'
   - '.git'
   - 'App_Upload_Staging'
+  # 314-page/47MB scanned textbook -- same toaz.info source pattern CLAUDE.md
+  # already documents as near-zero-extractable-text for POA's equivalent file
+  # ("94% garbled"/"0 extractable chars", added to that subject's own
+  # skip_patterns rather than ingested). Here it stalled a live ingest run for
+  # 20+ minutes with the chunk count and process CPU time both flat --
+  # image-heavy scanned pages, not a genuine hang, but not worth the wait for
+  # content that likely yields nothing usable either. Confirmed via a targeted
+  # OpenStax-style extraction instead if IT ever needs textbook coverage.
+  - 'toaz.info-*'

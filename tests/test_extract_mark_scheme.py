@@ -1084,15 +1084,17 @@ class TestPageRangeConfig(unittest.TestCase):
     def test_not_yet_located_subjects_have_null_pages(self):
         """Subjects not yet located (no top-level 'pages', no 'paper_*' keys)
         still carry the [null, null] placeholder. Principles_of_Business,
-        Information_Technology, Integrated_Science, and Principles_of_Accounts
-        now use the multi-paper 'paper_*' shape instead of a top-level 'pages'
-        key, so all four are excluded here (covered by TestResolvePaperPages)."""
+        Information_Technology, Integrated_Science, Principles_of_Accounts,
+        Mathematics, and English now use the multi-paper 'paper_*' shape
+        instead of a top-level 'pages' key, so all six are excluded here
+        (covered by TestResolvePaperPages)."""
         cfg_path = ROOT / "tools" / "mark_scheme_page_ranges.json"
         with open(cfg_path) as f:
             cfg = json.load(f)
         for subj, entry in cfg.items():
             if subj in ("Economics", "Principles_of_Business", "Information_Technology",
-                        "Integrated_Science", "Principles_of_Accounts"):
+                        "Integrated_Science", "Principles_of_Accounts", "Mathematics",
+                        "English"):
                 continue
             self.assertEqual(
                 entry["pages"], [None, None],
