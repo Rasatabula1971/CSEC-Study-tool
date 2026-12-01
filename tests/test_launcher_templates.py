@@ -44,7 +44,30 @@ def test_launch_installs_a_local_finder_and_a_desktop_shortcut():
     assert "find_and_launch.bat" in src
     assert "Open Study Tutor.bat" in src
     assert "GetFolderPath('Desktop')" in src     # real Desktop (OneDrive-redirected too)
-    assert "CSEC Study.lnk" in src
+    assert "Rylee Study Tutor.lnk" in src
+
+
+def test_embedded_shortcut_powershell_parses():
+    # The shortcut step is best-effort (try/catch + 2>nul), so a syntax slip would fail
+    # SILENTLY and no icon would ever appear. Parse the embedded command to catch that.
+    import re
+    import shutil
+    import subprocess
+
+    import pytest
+
+    ps = shutil.which("powershell") or shutil.which("pwsh")
+    if not ps:
+        pytest.skip("PowerShell not available")
+    line = next(ln for ln in _text("launch.bat").splitlines() if "GetFolderPath" in ln)
+    cmd = re.search(r'-Command "(.*)" 2>nul\s*$', line).group(1)
+    script = (
+        "$e=$null; [void][System.Management.Automation.Language.Parser]::ParseInput("
+        "[Console]::In.ReadToEnd(),[ref]$null,[ref]$e); exit $e.Count"
+    )
+    res = subprocess.run([ps, "-NoProfile", "-Command", script], input=cmd,
+                         text=True, capture_output=True)
+    assert res.returncode == 0, f"embedded PowerShell has {res.returncode} parse error(s)"
 
 
 def test_launch_does_not_depend_on_wmic():

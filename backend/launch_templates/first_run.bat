@@ -36,7 +36,7 @@ echo Free space on SSD: %FREE% bytes
 
 REM 4. Create desktop shortcut (per-user, no admin needed)
 powershell -NoProfile -Command ^
-    "$d = [Environment]::GetFolderPath('Desktop'); $s = (New-Object -ComObject WScript.Shell).CreateShortcut($d + '\CSEC Study.lnk'); ^
+    "$d = [Environment]::GetFolderPath('Desktop'); $s = (New-Object -ComObject WScript.Shell).CreateShortcut($d + '\Rylee Study Tutor.lnk'); ^
      $s.TargetPath = '%SSD_ROOT%\Install Study Tutor.bat'; ^
      $s.WorkingDirectory = '%SSD_ROOT%'; ^
      $s.IconLocation = '%SSD_ROOT%\00_LAUNCH\Rylee_Study_Tutor_desktop_icon.ico'; ^
