@@ -1062,6 +1062,26 @@ app = FastAPI(title="CSEC AI Study Partner", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
+@app.middleware("http")
+async def revalidate_pages_and_assets(request: Request, call_next):
+    """Make browsers revalidate HTML pages and /static assets on every load.
+
+    FileResponse sends Last-Modified + ETag but no Cache-Control, so Chrome applies
+    HEURISTIC freshness (~10% of the file's age) and can keep showing a stale
+    welcome/plan/quiz page for weeks after an update. `no-cache` does not disable
+    caching: the browser still stores the file but must ask the server first, and
+    gets a cheap 304 when nothing changed. An explicit Cache-Control set by a route
+    (e.g. the question-image endpoint) is left alone. JSON API responses are
+    untouched.
+    """
+    response = await call_next(request)
+    is_page = response.headers.get("content-type", "").startswith("text/html")
+    if (is_page or request.url.path.startswith("/static/")) \
+            and "cache-control" not in response.headers:
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
 # ---------------------------------------------------------------------------
 # Request models
 # ---------------------------------------------------------------------------
