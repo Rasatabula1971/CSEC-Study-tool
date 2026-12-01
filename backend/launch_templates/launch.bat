@@ -13,9 +13,16 @@ set "DB_PATH=%SSD_ROOT%\02_DATABASE\csec.sqlite"
 set "KB_ROOT=%SSD_ROOT%\03_KNOWLEDGE_BASE"
 set "REPORTS_ROOT=%SSD_ROOT%\04_REPORTS"
 
+REM Keep a "CSEC Study" shortcut on THIS PC's Desktop, pointing at THIS drive letter.
+REM Self-healing: created if missing, re-pointed if the SSD got a new letter, left
+REM alone when already correct. Uses the real Desktop folder (OneDrive-redirected
+REM desktops included). Best-effort: a failure here never blocks launching.
+powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $d=[Environment]::GetFolderPath('Desktop'); $p=Join-Path $d 'CSEC Study.lnk'; $w=New-Object -ComObject WScript.Shell; $t='%SSD_ROOT%\Install Study Tutor.bat'; $ok=$false; if (Test-Path $p) { $ok = ($w.CreateShortcut($p).TargetPath -eq $t) }; if (-not $ok) { $s=$w.CreateShortcut($p); $s.TargetPath=$t; $s.WorkingDirectory='%SSD_ROOT%'; $ico='%SSD_ROOT%\00_LAUNCH\Rylee_Study_Tutor_desktop_icon.ico'; if (Test-Path $ico) { $s.IconLocation=$ico }; $s.Description='Open CSEC Study Partner'; $s.Save() } } catch {}" >nul 2>&1
+
 REM Backup today's DB before starting (skip if today's backup already exists)
-for /f "tokens=2 delims==" %%D in ('wmic os get LocalDateTime /value') do set DT=%%D
-set "TODAY=%DT:~0,8%"
+REM (wmic was removed from current Windows 11 builds -- ask PowerShell for the date)
+for /f %%D in ('powershell -NoProfile -Command "Get-Date -Format yyyyMMdd"') do set "TODAY=%%D"
+if not defined TODAY set "TODAY=undated"
 set "BACKUP=%SSD_ROOT%\07_BACKUPS\csec_backup_%TODAY%.sqlite"
 if not exist "%BACKUP%" (
     echo Backing up database...

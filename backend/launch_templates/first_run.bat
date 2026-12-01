@@ -36,10 +36,10 @@ echo Free space on SSD: %FREE% bytes
 
 REM 4. Create desktop shortcut (per-user, no admin needed)
 powershell -NoProfile -Command ^
-    "$s = (New-Object -ComObject WScript.Shell).CreateShortcut(\"$env:USERPROFILE\Desktop\CSEC Study.lnk\"); ^
+    "$d = [Environment]::GetFolderPath('Desktop'); $s = (New-Object -ComObject WScript.Shell).CreateShortcut($d + '\CSEC Study.lnk'); ^
      $s.TargetPath = '%SSD_ROOT%\Install Study Tutor.bat'; ^
      $s.WorkingDirectory = '%SSD_ROOT%'; ^
-     $s.IconLocation = '%SSD_ROOT%\01_TOOLS\Python\python.exe'; ^
+     $s.IconLocation = '%SSD_ROOT%\00_LAUNCH\Rylee_Study_Tutor_desktop_icon.ico'; ^
      $s.Save()"
 
 REM 5. Mark setup complete BEFORE launching, so a crash mid-launch doesn't re-run setup
