@@ -1535,6 +1535,18 @@ def filters(request: Request, subject_id: str) -> dict:
     }
 
 
+def _dotted_sort_key(value) -> tuple:
+    """Numeric sort key for dotted syllabus numbers: '2.9' < '2.10', '9' < '10'.
+
+    section_num / objective_num are TEXT columns, so a plain ORDER BY sorts them
+    as strings ('1', '10', '11', '2', ...). Each dot-separated part becomes
+    (0, int) when numeric, else (1, str), so a stray non-numeric part sorts after
+    the numeric ones instead of raising.
+    """
+    parts = str(value or "").strip().split(".")
+    return tuple((0, int(p)) if p.isdigit() else (1, p) for p in parts)
+
+
 @app.get("/api/sections")
 def sections(request: Request, subject_id: str) -> list[dict]:
     """Syllabus sections (with their objectives) for the quiz-page Practice mode.
@@ -1546,18 +1558,21 @@ def sections(request: Request, subject_id: str) -> list[dict]:
     db = request.app.state.db
     secs = db.execute(
         "SELECT section_id, title, section_num FROM syllabus_sections "
-        "WHERE subject_id = ? ORDER BY section_num",
+        "WHERE subject_id = ? ORDER BY CAST(section_num AS INTEGER), section_num",
         (subject_id,),
     ).fetchall()
     out = []
     for s in secs:
         objs = db.execute(
             "SELECT objective_id, objective_num, content_stmt FROM objectives "
-            "WHERE section_id = ? ORDER BY objective_num",
+            "WHERE section_id = ?",
             (s["section_id"],),
         ).fetchall()
         d = dict(s)
-        d["objectives"] = [dict(o) for o in objs]
+        d["objectives"] = sorted(
+            (dict(o) for o in objs),
+            key=lambda o: (_dotted_sort_key(o["objective_num"]), o["objective_id"]),
+        )
         out.append(d)
     return out
 
@@ -1612,7 +1627,7 @@ def objectives_map(subject_id: str, request: Request) -> dict:
         LEFT   JOIN study_plan sp
                ON sp.objective_id = o.objective_id AND sp.subject_id = o.subject_id
         WHERE  o.subject_id = ?
-        ORDER  BY s.section_num, o.objective_num
+        ORDER  BY CAST(s.section_num AS INTEGER), s.section_num
         """,
         (subject_id,),
     ).fetchall()
@@ -1645,6 +1660,12 @@ def objectives_map(subject_id: str, request: Request) -> dict:
             "status": status,
             "is_next_due": r["objective_id"] in due_ids,
         })
+    # Sections keep the SQL order; objectives sort numerically on their dotted
+    # parts (2.9 before 2.10) -- objective_num is TEXT, so SQL would sort it as text.
+    for sec in sections:
+        sec["objectives"].sort(
+            key=lambda o: (_dotted_sort_key(o["objective_num"]), o["objective_id"])
+        )
     return {"sections": sections}
 
 
