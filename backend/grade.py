@@ -16,6 +16,7 @@ Flow (grade_answer):
 """
 
 import json
+import re
 import sqlite3
 import sys
 from pathlib import Path
@@ -355,6 +356,44 @@ def source_rank_info(db: sqlite3.Connection, question_id: str,
         return None, None, None
     rank = min(ranks)
     return rank, SOURCE_RANK_LABELS.get(rank), None
+
+
+# A mark point is "numeric" when its scheme text carries a worked figure: a currency
+# amount ($83,200), a grouped number (174 000 / 1,200), a decimal (66.9), a percentage
+# (66.9%), or an arithmetic expression (174 000 / 260 000 x 100). Prose points that
+# merely mention a count ("any 3 of the following") deliberately do NOT match.
+_NUMERIC_POINT_RE = re.compile(
+    r"[$£€]\s?\d"                      # currency amount
+    r"|\d{1,3}(?:,\d{3})+"              # 1,200 / 83,200
+    r"|\d{1,3}(?:\s\d{3})+"             # 174 000 / 260 000
+    r"|\d+\.\d+"                        # 66.9
+    r"|\d\s?%"                          # 66.9%
+    r"|\d\s*(?:[x×÷*/=+]|\s-\s)\s*\d"   # 174 000 / 260 000, 2 x 3, 4 = 4
+)
+
+
+# Mathematics mark schemes are method labels ("CAO", "process/method", "finding BBD
+# equivalent") with no figures in the text, so the figure test above can never fire.
+# The whole subject is computational, so every Maths question gets the stronger grader.
+STRONG_GRADER_SUBJECTS = frozenset({"Mathematics"})
+
+
+def needs_strong_grader(subject_id: str | None, mark_points: list[dict]) -> bool:
+    """True when a mark-scheme question should skip the local 3B grader."""
+    return subject_id in STRONG_GRADER_SUBJECTS or is_numeric_question(mark_points)
+
+
+def is_numeric_question(mark_points: list[dict]) -> bool:
+    """True when the question's mark scheme requires worked figures.
+
+    Deterministic (CLAUDE.md Rule 2): decided from the mark-point text, never by an
+    LLM. Numeric questions need a stronger grader than the local 3B model, which
+    misjudges arithmetic and fabricates evidence; the controller routes them through
+    the cloud-capable grading function (a no-op offline, where CLOUD_MODE=0 keeps
+    everything on Ollama).
+    """
+    return any(_NUMERIC_POINT_RE.search(mp.get("point_text") or "")
+               for mp in mark_points)
 
 
 def fetch_mark_points(db: sqlite3.Connection, question_id: str) -> list[dict]:

@@ -27,6 +27,7 @@ from scope import is_in_scope, subject_is_locked, get_objective  # noqa: E402
 from retrieval import get_context, has_structured_key, _structured_lookup  # noqa: E402
 from grade import (  # noqa: E402
     grade_answer, grade_against_syllabus, fetch_mark_points, grade_synthesis,
+    needs_strong_grader,
 )
 from schedule import get_due_objectives  # noqa: E402
 from weakness import log_weakness  # noqa: E402
@@ -342,15 +343,23 @@ def _handle_grade(db, request, grade_fn, local_fn, embed_fn) -> dict:
     # in study_sessions history (flagged below). Threaded through both grade paths.
     is_retry = bool(request.get("is_retry"))
 
-    # Mark-scheme path is unchanged: if the question has mark_points, grade against
-    # them. The mark-scheme grader just matches the answer to GIVEN points, so it
-    # stays on local Ollama (local_fn). The syllabus fallback GENERATES the expected
+    # If the question has mark_points, grade against them. For prose schemes the
+    # grader just matches the answer to GIVEN points, so it stays on local Ollama
+    # (local_fn); numeric schemes route through grade_fn (see below). The syllabus
+    # fallback GENERATES the expected
     # points, where model quality matters more -- it routes through grade_fn
     # (Gemini-preferred). Used when no mark scheme exists: a past-paper question
     # without one, or a generated practice question.
-    if fetch_mark_points(db, question_id):
+    mark_points = fetch_mark_points(db, question_id)
+    if mark_points:
+        # Numeric questions (worked figures in the scheme, or any Mathematics question)
+        # need a stronger grader than the local 3B model, which misjudges arithmetic
+        # and invents evidence -- route them through grade_fn (Gemini when
+        # CLOUD_MODE=1, Ollama when CLOUD_MODE=0, so the offline default is
+        # unchanged). Prose questions stay on local Ollama.
+        mark_fn = grade_fn if needs_strong_grader(subject_id, mark_points) else local_fn
         grading = grade_answer(db, question_id, student_answer,
-                               request.get("messages"), chat_fn=local_fn,
+                               request.get("messages"), chat_fn=mark_fn,
                                is_retry=is_retry)
     else:
         resolved = _resolve_question_objective(db, question_id)
