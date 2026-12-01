@@ -57,6 +57,7 @@ from controller import handle_request  # noqa: E402
 import app_state as app_state_store  # noqa: E402  -- avoid clashing with app.state
 from schedule import get_due_objectives  # noqa: E402
 from study_plan import get_plan_progress  # noqa: E402
+from syllabus_order import dotted_sort_key  # noqa: E402
 from export_progress import export_progress, fetch_progress  # noqa: E402
 from notes import classify_notes, save_notes  # noqa: E402
 from extract import detect_mime_type, extract_text  # noqa: E402
@@ -1535,18 +1536,6 @@ def filters(request: Request, subject_id: str) -> dict:
     }
 
 
-def _dotted_sort_key(value) -> tuple:
-    """Numeric sort key for dotted syllabus numbers: '2.9' < '2.10', '9' < '10'.
-
-    section_num / objective_num are TEXT columns, so a plain ORDER BY sorts them
-    as strings ('1', '10', '11', '2', ...). Each dot-separated part becomes
-    (0, int) when numeric, else (1, str), so a stray non-numeric part sorts after
-    the numeric ones instead of raising.
-    """
-    parts = str(value or "").strip().split(".")
-    return tuple((0, int(p)) if p.isdigit() else (1, p) for p in parts)
-
-
 @app.get("/api/sections")
 def sections(request: Request, subject_id: str) -> list[dict]:
     """Syllabus sections (with their objectives) for the quiz-page Practice mode.
@@ -1558,9 +1547,10 @@ def sections(request: Request, subject_id: str) -> list[dict]:
     db = request.app.state.db
     secs = db.execute(
         "SELECT section_id, title, section_num FROM syllabus_sections "
-        "WHERE subject_id = ? ORDER BY CAST(section_num AS INTEGER), section_num",
+        "WHERE subject_id = ?",
         (subject_id,),
     ).fetchall()
+    secs = sorted(secs, key=lambda s: (dotted_sort_key(s["section_num"]), s["section_id"]))
     out = []
     for s in secs:
         objs = db.execute(
@@ -1571,7 +1561,7 @@ def sections(request: Request, subject_id: str) -> list[dict]:
         d = dict(s)
         d["objectives"] = sorted(
             (dict(o) for o in objs),
-            key=lambda o: (_dotted_sort_key(o["objective_num"]), o["objective_id"]),
+            key=lambda o: (dotted_sort_key(o["objective_num"]), o["objective_id"]),
         )
         out.append(d)
     return out
@@ -1579,7 +1569,8 @@ def sections(request: Request, subject_id: str) -> list[dict]:
 
 @app.get("/api/objectives/{subject_id}")
 def objectives(subject_id: str, request: Request) -> list[dict]:
-    """All objectives for a subject, in syllabus order (section_num, objective_num).
+    """All objectives for a subject, in syllabus order (section_num, objective_num),
+    both compared numerically (section 2 before 10; objective 2.9 before 2.10).
 
     Powers the Welcome-page manual-pick fallback (subject + objective dropdowns)
     when note classification can't determine the subject. Returns [] for an unknown
@@ -1593,11 +1584,14 @@ def objectives(subject_id: str, request: Request) -> list[dict]:
         FROM   objectives o
         JOIN   syllabus_sections s ON s.section_id = o.section_id
         WHERE  o.subject_id = ?
-        ORDER  BY s.section_num, o.objective_num
         """,
         (subject_id,),
     ).fetchall()
-    return [dict(r) for r in rows]
+    return sorted(
+        (dict(r) for r in rows),
+        key=lambda r: (dotted_sort_key(r["section_num"]),
+                       dotted_sort_key(r["objective_num"]), r["objective_id"]),
+    )
 
 
 @app.get("/api/objectives/{subject_id}/map")
@@ -1627,10 +1621,16 @@ def objectives_map(subject_id: str, request: Request) -> dict:
         LEFT   JOIN study_plan sp
                ON sp.objective_id = o.objective_id AND sp.subject_id = o.subject_id
         WHERE  o.subject_id = ?
-        ORDER  BY CAST(s.section_num AS INTEGER), s.section_num
         """,
         (subject_id,),
     ).fetchall()
+    # Numeric order on the dotted parts, done in Python: section_num / objective_num
+    # are TEXT, and CAST(... AS INTEGER) ignores everything after the first dot.
+    rows = sorted(
+        rows,
+        key=lambda r: (dotted_sort_key(r["section_num"]), r["section_id"],
+                       dotted_sort_key(r["objective_num"]), r["objective_id"]),
+    )
 
     due_ids = {r["objective_id"] for r in get_due_objectives(db, subject_id)}
 
@@ -1660,12 +1660,6 @@ def objectives_map(subject_id: str, request: Request) -> dict:
             "status": status,
             "is_next_due": r["objective_id"] in due_ids,
         })
-    # Sections keep the SQL order; objectives sort numerically on their dotted
-    # parts (2.9 before 2.10) -- objective_num is TEXT, so SQL would sort it as text.
-    for sec in sections:
-        sec["objectives"].sort(
-            key=lambda o: (_dotted_sort_key(o["objective_num"]), o["objective_id"])
-        )
     return {"sections": sections}
 
 
@@ -1710,9 +1704,10 @@ def syllabus(subject_id: str, request: Request) -> dict:
 
     secs = db.execute(
         "SELECT section_id, section_num, title FROM syllabus_sections "
-        "WHERE subject_id = ? ORDER BY CAST(section_num AS INTEGER), section_num",
+        "WHERE subject_id = ?",
         (subject_id,),
     ).fetchall()
+    secs = sorted(secs, key=lambda s: (dotted_sort_key(s["section_num"]), s["section_id"]))
 
     sections = []
     for s in secs:
@@ -1728,10 +1723,10 @@ def syllabus(subject_id: str, request: Request) -> dict:
                      WHERE mp.objective_id = o.objective_id)               AS best_source_rank
             FROM   objectives o
             WHERE  o.section_id = ?
-            ORDER  BY o.objective_num
             """,
             (s["section_id"],),
         ).fetchall()
+        objs = sorted(objs, key=lambda o: (dotted_sort_key(o["objective_num"]), o["objective_id"]))
         sections.append({
             "section_id": s["section_id"],
             "section_num": s["section_num"],
@@ -1763,6 +1758,7 @@ def progress(subject_id: str, request: Request) -> dict:
         """
         SELECT o.objective_id,
                o.objective_num,
+               s.section_num                                        AS section_num,
                SUBSTR(o.content_stmt, 1, 80)                       AS content_stmt,
                w.leitner_box                                        AS leitner_box,
                w.next_review                                        AS next_review,
@@ -1781,10 +1777,14 @@ def progress(subject_id: str, request: Request) -> dict:
         LEFT   JOIN weakness_log w ON w.objective_id = o.objective_id
                                   AND w.subject_id   = o.subject_id
         WHERE  o.subject_id = ?
-        ORDER  BY CAST(s.section_num AS INTEGER), o.objective_num
         """,
         (subject_id,),
     ).fetchall()
+    rows = sorted(
+        rows,
+        key=lambda r: (dotted_sort_key(r["section_num"]),
+                       dotted_sort_key(r["objective_num"]), r["objective_id"]),
+    )
     return {"objectives": [{
         "objective_id": r["objective_id"],
         "objective_num": r["objective_num"],

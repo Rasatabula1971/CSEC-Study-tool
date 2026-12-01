@@ -33,6 +33,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from schedule import PASS_THRESHOLD  # noqa: E402
+from syllabus_order import dotted_sort_key  # noqa: E402
 from weakness import log_weakness  # noqa: E402
 
 
@@ -112,10 +113,17 @@ def get_next_batch(db: sqlite3.Connection, subject_id: str,
         JOIN   syllabus_sections s ON s.section_id   = o.section_id
         WHERE  p.subject_id = ?
           AND  p.status     = 'unmet'
-        ORDER  BY s.section_num ASC, o.objective_num ASC
         """,
         (subject_id,),
     ).fetchall()
+    # Syllabus order, compared numerically: section_num / objective_num are TEXT, so
+    # SQL's ORDER BY would serve section 10 straight after section 1 (and 2.10 before
+    # 2.9). Sorted here, before the batch_size cutoff below, so the cutoff is correct.
+    unmet = sorted(
+        unmet,
+        key=lambda r: (dotted_sort_key(r["section_num"]),
+                       dotted_sort_key(r["objective_num"]), r["objective_id"]),
+    )
     for r in unmet:
         if r["objective_id"] in seen:
             continue

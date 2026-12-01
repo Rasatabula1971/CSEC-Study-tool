@@ -33,6 +33,11 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+# backend/ on sys.path so `from syllabus_order import ...` resolves whether this runs
+# as a script, as `python -m backend.export_progress`, or is imported by app.py.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from syllabus_order import dotted_sort_key  # noqa: E402
+
 load_dotenv(dotenv_path=Path(__file__).resolve().parents[1] / ".env")
 
 HEADERS = [
@@ -67,9 +72,10 @@ def fetch_progress(db: sqlite3.Connection, subject_id: str) -> list[sqlite3.Row]
 
     LEFT joins keep objectives that have no progress yet (status / score_pct etc.
     come back NULL -> rendered as "Not started"). Ordered in syllabus order so the
-    sheet reads top-to-bottom like the syllabus.
+    sheet reads top-to-bottom like the syllabus (section and objective numbers
+    compared numerically -- they are TEXT columns, see syllabus_order.py).
     """
-    return db.execute(
+    rows = db.execute(
         """
         SELECT o.objective_id,
                o.objective_num,
@@ -88,10 +94,14 @@ def fetch_progress(db: sqlite3.Connection, subject_id: str) -> list[sqlite3.Row]
         LEFT   JOIN weakness_log w ON w.objective_id = o.objective_id
                                   AND w.subject_id   = o.subject_id
         WHERE  o.subject_id = ?
-        ORDER  BY CAST(s.section_num AS INTEGER), o.objective_num
         """,
         (subject_id,),
     ).fetchall()
+    return sorted(
+        rows,
+        key=lambda r: (dotted_sort_key(r["section_num"]),
+                       dotted_sort_key(r["objective_num"]), r["objective_id"]),
+    )
 
 
 def classify_status(status: str | None, has_weakness: bool) -> tuple[str, str | None]:

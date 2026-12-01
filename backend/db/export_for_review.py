@@ -20,6 +20,11 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+# backend/ (this file's parent's parent dir) on sys.path so `from syllabus_order
+# import ...` resolves when this runs as `python backend/db/export_for_review.py`.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from syllabus_order import dotted_sort_key  # noqa: E402
+
 load_dotenv(dotenv_path=Path(__file__).resolve().parents[2] / ".env")
 
 # (DB column / expression, spreadsheet header, column width)
@@ -52,16 +57,21 @@ def open_db(db_path: str) -> sqlite3.Connection:
 
 def fetch_objectives(db: sqlite3.Connection, subject_id: str) -> list[sqlite3.Row]:
     select = ", ".join(f"{col} AS {hdr}" for col, hdr, _ in COLUMNS)
-    return db.execute(
+    rows = db.execute(
         f"""
         SELECT {select}
         FROM   objectives o
         JOIN   syllabus_sections s ON s.section_id = o.section_id
         WHERE  o.subject_id = ?
-        ORDER  BY CAST(s.section_num AS INTEGER), o.objective_num
         """,
         (subject_id,),
     ).fetchall()
+    # Numeric syllabus order (section_num / objective_num are TEXT columns).
+    return sorted(
+        rows,
+        key=lambda r: (dotted_sort_key(r["section_num"]),
+                       dotted_sort_key(r["objective_num"]), r["objective_id"]),
+    )
 
 
 def build_workbook(rows: list[sqlite3.Row], subject_id: str):
