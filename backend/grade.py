@@ -497,6 +497,15 @@ def grade_answer(db: sqlite3.Connection, question_id: str, student_answer: str,
     raw = chat_fn(messages, system=_load_examiner_prompt(), schema=GRADING_SCHEMA)
     grading = json.loads(raw)
 
+    # Deterministic FK guarantee (CLAUDE.md Rules 1 + 2): the recorded objective and
+    # question are the ones the mark scheme belongs to, never whatever the model
+    # echoed back. A small model often returns the prompt's placeholder text
+    # ("<the objective this question maps to>") here, which the controller's scope
+    # check then rejects as out_of_scope. The first mark point is the primary
+    # objective; sibling objectives are handled by the fanout below.
+    grading["objective_id"] = mark_points[0]["objective_id"]
+    grading["question_id"] = question_id
+
     # Stage 10 evidence quality post-check: thin evidence is auto-downgraded (so it
     # flows into missed_points below); verbatim-echo evidence is flagged for review
     # without changing the award. Runs BEFORE compute_score so downgrades count.

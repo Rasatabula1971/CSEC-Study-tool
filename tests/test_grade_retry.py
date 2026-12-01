@@ -136,6 +136,29 @@ def test_retry_adds_row_keeping_original(db):
     assert (rows[1]["is_retry"], rows[1]["score_pct"]) == (1, 100)  # retry flagged
 
 
+PLACEHOLDER_ID_JSON = (
+    '{"objective_id":"<the objective this question maps to>",'
+    '"question_id":"<the given question id>","points":['
+    '{"mark_point_id":"mp1","awarded":true,'
+    '"evidence":"the student clearly named an organisation here"},'
+    '{"mark_point_id":"mp2","awarded":false,'
+    '"evidence":"no mention of goods or services anywhere here"}],"confidence":80}'
+)  # model echoed the prompt placeholders for both ids
+
+
+def test_model_placeholder_objective_id_is_ignored(db):
+    # Regression: a small model echoing the prompt placeholder as objective_id made
+    # the controller's scope check return out_of_scope for a perfectly valid
+    # question. The objective/question now come from the mark scheme, not the model.
+    out = _grade(db, PLACEHOLDER_ID_JSON, is_retry=False)
+    assert "error" not in out
+    assert out["objective_id"] == "POB-1.1"
+    assert out["question_id"] == "q1"
+    assert out["score_pct"] == 50
+    rows = _sessions(db)
+    assert len(rows) == 1 and rows[0]["score_pct"] == 50
+
+
 def test_retry_overwrites_weakness_score(db):
     _grade(db, FIRST_ATTEMPT_JSON, is_retry=False)
     _grade(db, RETRY_JSON, is_retry=True)
