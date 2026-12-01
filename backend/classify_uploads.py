@@ -45,6 +45,7 @@ load_dotenv(dotenv_path=Path(__file__).resolve().parents[1] / ".env")
 # when CLOUD_MODE=1 and raises if it is unreachable -- it never silently degrades.
 from llm_router import chat_for_classification  # noqa: E402
 from db.backup import backup_first  # noqa: E402
+from syllabus_order import dotted_sort_key  # noqa: E402
 
 # How many chars of the extracted text the model sees. The first pages carry the
 # title / paper header / first questions, which is what the folder + objective call
@@ -107,20 +108,31 @@ CLASSIFICATION_SYSTEM = (
 def load_syllabus_context(db: sqlite3.Connection, subject_id: str) -> tuple:
     """Return (objectives, formatted_text, valid_ids) for a subject.
 
-    objectives: list of dicts (objective_id, objective_num, content_stmt) ordered by
-    section then objective. formatted_text: the 'POB-X.Y: content' lines for the
-    prompt. valid_ids: the set used to drop any objective_id the model invents.
+    objectives: list of dicts (objective_id, objective_num, content_stmt, section_id)
+    in syllabus order -- section then objective, both compared numerically (the
+    *_num columns are TEXT, so SQL's ORDER BY would put section 10 before 2; and
+    section_id is a text key, 'POB-SEC-10' < 'POB-SEC-2'). formatted_text: the
+    'POB-X.Y: content' lines for the prompt, in that order. valid_ids: the set used
+    to drop any objective_id the model invents.
     """
     rows = db.execute(
         """
-        SELECT o.objective_id, o.objective_num, o.content_stmt, o.section_id
+        SELECT o.objective_id, o.objective_num, o.content_stmt, o.section_id,
+               s.section_num AS section_num
         FROM   objectives o
+        JOIN   syllabus_sections s ON s.section_id = o.section_id
         WHERE  o.subject_id = ?
-        ORDER  BY o.section_id, o.objective_num
         """,
         (subject_id,),
     ).fetchall()
-    objectives = [dict(r) for r in rows]
+    rows = sorted(
+        rows,
+        key=lambda r: (dotted_sort_key(r["section_num"]), r["section_id"],
+                       dotted_sort_key(r["objective_num"]), r["objective_id"]),
+    )
+    # section_num was fetched only to sort on; keep the returned dict shape unchanged.
+    objectives = [{k: r[k] for k in ("objective_id", "objective_num", "content_stmt", "section_id")}
+                  for r in rows]
     valid_ids = {o["objective_id"] for o in objectives}
     lines = [f"{o['objective_id']}: {(o['content_stmt'] or '').strip()}" for o in objectives]
     return objectives, "\n".join(lines), valid_ids

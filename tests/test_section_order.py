@@ -32,6 +32,7 @@ from study_plan import get_next_batch, init_plan_for_subject  # noqa: E402
 from syllabus_order import dotted_sort_key  # noqa: E402
 import backend.export_progress as export_progress  # noqa: E402
 import backend.db.export_for_review as export_for_review  # noqa: E402
+import classify_uploads  # noqa: E402
 
 SCHEMA_PATH = ROOT / "backend" / "db" / "schema.sql"
 
@@ -173,6 +174,21 @@ def test_next_batch_cutoff_applies_after_numeric_sort(shape):
     init_plan_for_subject(db, shape["subject"])
     batch = get_next_batch(db, shape["subject"], batch_size=5)
     assert [r["objective_id"] for r in batch] == expected_ids(shape)[:5]
+
+
+# ---------------------------------------------------------------------------
+# Gemini classification prompt (build-time) -- order of the syllabus listing
+# ---------------------------------------------------------------------------
+def test_classify_syllabus_context_order(shape):
+    db = make_db(shape)
+    objectives, text, valid_ids = classify_uploads.load_syllabus_context(db, shape["subject"])
+    want = expected_ids(shape)
+    assert [o["objective_id"] for o in objectives] == want
+    # The prompt text lists the objectives in the same (numeric) order.
+    assert [line.split(":", 1)[0] for line in text.split("\n")] == want
+    assert valid_ids == set(want)
+    # Returned dict shape is unchanged: the sort-only section_num does not leak.
+    assert set(objectives[0]) == {"objective_id", "objective_num", "content_stmt", "section_id"}
 
 
 # ---------------------------------------------------------------------------
