@@ -13,11 +13,17 @@ set "DB_PATH=%SSD_ROOT%\02_DATABASE\csec.sqlite"
 set "KB_ROOT=%SSD_ROOT%\03_KNOWLEDGE_BASE"
 set "REPORTS_ROOT=%SSD_ROOT%\04_REPORTS"
 
-REM Keep a "CSEC Study" shortcut on THIS PC's Desktop, pointing at THIS drive letter.
-REM Self-healing: created if missing, re-pointed if the SSD got a new letter, left
-REM alone when already correct. Uses the real Desktop folder (OneDrive-redirected
-REM desktops included). Best-effort: a failure here never blocks launching.
-powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $d=[Environment]::GetFolderPath('Desktop'); $p=Join-Path $d 'CSEC Study.lnk'; $w=New-Object -ComObject WScript.Shell; $t='%SSD_ROOT%\Install Study Tutor.bat'; $ok=$false; if (Test-Path $p) { $ok = ($w.CreateShortcut($p).TargetPath -eq $t) }; if (-not $ok) { $s=$w.CreateShortcut($p); $s.TargetPath=$t; $s.WorkingDirectory='%SSD_ROOT%'; $ico='%SSD_ROOT%\00_LAUNCH\Rylee_Study_Tutor_desktop_icon.ico'; if (Test-Path $ico) { $s.IconLocation=$ico }; $s.Description='Open CSEC Study Partner'; $s.Save() } } catch {}" >nul 2>&1
+REM Keep a "CSEC Study" icon on THIS PC's Desktop that finds the study drive by itself.
+REM The icon points at a small launcher copied to this PC (%LOCALAPPDATA%\CSEC Study),
+REM which looks for the SSD on every drive letter -- so it keeps working when the SSD
+REM comes back as a different letter, and the icon image still shows while the SSD is
+REM unplugged. Created if missing, repaired if stale, untouched when correct. Uses the
+REM real Desktop folder (OneDrive-redirected included). Best-effort: never blocks launch.
+set "LOCALDIR=%LOCALAPPDATA%\CSEC Study"
+if not exist "%LOCALDIR%" mkdir "%LOCALDIR%" >nul 2>&1
+copy /y "%SSD_ROOT%\00_LAUNCH\find_and_launch.bat" "%LOCALDIR%\Open Study Tutor.bat" >nul 2>&1
+copy /y "%SSD_ROOT%\00_LAUNCH\Rylee_Study_Tutor_desktop_icon.ico" "%LOCALDIR%\study.ico" >nul 2>&1
+powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $d=[Environment]::GetFolderPath('Desktop'); $p=Join-Path $d 'CSEC Study.lnk'; $w=New-Object -ComObject WScript.Shell; $t='%LOCALDIR%\Open Study Tutor.bat'; $ok=$false; if (Test-Path $p) { $ok = ($w.CreateShortcut($p).TargetPath -eq $t) }; if (-not $ok -and (Test-Path $t)) { $s=$w.CreateShortcut($p); $s.TargetPath=$t; $s.WorkingDirectory='%LOCALDIR%'; $ico='%LOCALDIR%\study.ico'; if (Test-Path $ico) { $s.IconLocation=$ico }; $s.Description='Open CSEC Study Partner'; $s.Save(); Write-Host 'Added a CSEC Study icon to your Desktop - use it next time.' } } catch {}" 2>nul
 
 REM Backup today's DB before starting (skip if today's backup already exists)
 REM (wmic was removed from current Windows 11 builds -- ask PowerShell for the date)

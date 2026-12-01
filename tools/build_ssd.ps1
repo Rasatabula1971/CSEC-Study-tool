@@ -315,7 +315,7 @@ if (-not (Test-Path $LaunchDir)) {
 }
 
 # The four 00_LAUNCH files
-$launchFiles = @('first_run.bat', 'launch.bat', 'shutdown.bat', 'welcome.html')
+$launchFiles = @('first_run.bat', 'launch.bat', 'shutdown.bat', 'welcome.html', 'find_and_launch.bat')
 foreach ($f in $launchFiles) {
     $src = "$TemplateDir\$f"
     if (-not (Test-Path $src)) {
