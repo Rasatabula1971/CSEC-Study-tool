@@ -76,6 +76,15 @@ def test_launch_does_not_depend_on_wmic():
     assert not any("wmic" in ln.lower() for ln in code_lines)
 
 
+def test_manual_backup_script_does_not_depend_on_wmic():
+    # launch\backup.bat is the hand-run backup; wmic is gone from current Windows 11,
+    # which left the date empty and the backup file mis-named.
+    src = (ROOT / "launch" / "backup.bat").read_text(encoding="utf-8")
+    code_lines = [ln for ln in src.splitlines() if not ln.strip().upper().startswith("REM")]
+    assert not any("wmic" in ln.lower() for ln in code_lines)
+    assert "Get-Date -Format yyyyMMdd" in src
+
+
 def test_first_run_uses_the_real_desktop_folder():
     src = _text("first_run.bat")
     assert "GetFolderPath('Desktop')" in src

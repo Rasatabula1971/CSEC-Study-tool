@@ -41,8 +41,9 @@ if not exist "%BACKUP_DIR%" (
 )
 
 REM Build date string YYYYMMDD
-for /f "tokens=2 delims==" %%I in ('wmic os get localdatetime /value') do set dt=%%I
-set DATESTAMP=%dt:~0,8%
+REM (wmic was removed from current Windows 11 builds -- ask PowerShell for the date)
+for /f %%I in ('powershell -NoProfile -Command "Get-Date -Format yyyyMMdd"') do set "DATESTAMP=%%I"
+if not defined DATESTAMP set "DATESTAMP=undated"
 
 set BACKUP_FILE=%BACKUP_DIR%\csec_backup_%DATESTAMP%.sqlite
 
